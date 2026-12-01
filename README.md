@@ -141,7 +141,7 @@ Resume-based, like Claude Code. A running `agy` holds its token in memory, so ev
 git clone https://github.com/yoshik08/agy-switcher
 cd agy-switcher
 npm install
-npm test        # 35 tests: unit + palette + PTY end-to-end (keyring mocked)
+npm test        # unit tests plus PTY end-to-end tests (keyring mocked)
 npm run build
 ```
 
