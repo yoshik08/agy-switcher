@@ -1,6 +1,25 @@
-# geminiswitcher
+<h1 align="center">geminiswitcher</h1>
 
-A Claude Code–style home for the **Google Antigravity CLI (`agy`)** — work across multiple Google AI Pro / Plus accounts without manually switching when one hits its limits.
+<p align="center">
+  <a href="https://www.npmjs.com/package/geminiswitcher"><img alt="npm version" src="https://img.shields.io/npm/v/geminiswitcher?label=version&color=f5f5f7&style=for-the-badge&labelColor=1c1c1e"></a>
+  <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-f5f5f7?style=for-the-badge&labelColor=1c1c1e">
+  <img alt="Node 18+" src="https://img.shields.io/badge/node-18%2B-f5f5f7?style=for-the-badge&labelColor=1c1c1e">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-f5f5f7?style=for-the-badge&labelColor=1c1c1e"></a>
+</p>
+
+<p align="center">
+  <a href="#installation"><b>Install</b></a>
+  &nbsp;·&nbsp;
+  <a href="#commands">Commands</a>
+  &nbsp;·&nbsp;
+  <a href="#autoswitch">Autoswitch</a>
+  &nbsp;·&nbsp;
+  <a href="#faq">FAQ</a>
+  &nbsp;·&nbsp;
+  <a href="#limitations-read-these">Limitations</a>
+</p>
+
+**geminiswitcher is a Claude Code–style home for the Google Antigravity CLI (`agy`).** Work across several Google AI Pro / Plus accounts, and when one hits its limits, geminiswitcher switches to the next and resumes your conversation, without you logging in and out.
 
 Run it inside any project directory, just like `claude` or `agy`:
 
@@ -17,9 +36,16 @@ $ geminiswitcher
   press / or ctrl+g for commands · launching agy…
 ```
 
-Once running, a status bar stays pinned to the bottom of your terminal (`● personal · Pro · autoswitch on`). Press `/` (or `ctrl+g` anywhere) for the command palette — fuzzy search, tab completion, `esc` to cancel. Everything else goes straight to `agy`.
+Once running, a status bar stays pinned to the bottom of your terminal (`● personal · Pro · autoswitch on`). Press `/` (or `ctrl+g` anywhere) for the command palette, with fuzzy search, tab completion and `esc` to cancel. Everything else goes straight to `agy`.
 
----
+<table>
+  <tr><td><b>Works with</b></td><td>The Google Antigravity CLI (<code>agy</code>) and Google AI Pro / Plus accounts</td></tr>
+  <tr><td><b>Platforms</b></td><td>macOS (Keychain), Windows (Credential Manager) and Linux (a Secret Service keyring such as <code>gnome-keyring</code>)</td></tr>
+  <tr><td><b>Needs</b></td><td>Node.js 18+ and <code>agy</code> on your PATH</td></tr>
+  <tr><td><b>Price</b></td><td>Free and MIT-licensed</td></tr>
+  <tr><td><b>Privacy</b></td><td>Tokens stay in your OS keyring. No telemetry, and no network calls except npm's own</td></tr>
+  <tr><td><b>Latest</b></td><td><a href="https://www.npmjs.com/package/geminiswitcher">2.0.0</a> on npm</td></tr>
+</table>
 
 ## Installation
 
@@ -45,8 +71,6 @@ You can also add accounts without starting a session:
 ```bash
 geminiswitcher --add
 ```
-
----
 
 ## Commands
 
@@ -76,11 +100,26 @@ Two safety rails:
 
 Quota figures in `/accounts` and the status bar are best-effort observations from agy's own output, not a billing API.
 
-## Context & resume
+## Context and resume
 
 Resume-based, like Claude Code. A running `agy` holds its token in memory, so every switch quits `agy` and relaunches with `agy -c`. The dying account is never asked to write a summary. `handoff.md` is strictly opt-in (`/handoff`, or enable it in config) — it never appears on its own, and never when autoswitch is off.
 
----
+## FAQ
+
+**Does a switch lose my conversation?**
+No, but it interrupts what's in flight. `agy` holds its token in memory, so a switch quits it, swaps the token and relaunches with `agy -c` (or `--conversation <id>`) in the same directory. Scrollback above the panel is preserved.
+
+**Can I run two sessions on different accounts?**
+Not at the same time. `agy` reads one machine-wide keyring slot, so the second activation wins.
+
+**How accurate are the quota numbers?**
+They're hints: geminiswitcher reads them from `agy`'s own output, not from a Google API.
+
+**Will pasting code that contains "429" trigger a switch?**
+Usually not. Matches that merely echo what you just typed are ignored. When in doubt, `/switch` manually.
+
+**How do I stop automatic switching?**
+Run `/autoswitch-off`. Nothing automatic happens after that, and `handoff.md` is never written.
 
 ## How it works
 
@@ -122,8 +161,6 @@ Resume-based, like Claude Code. A running `agy` holds its token in memory, so ev
 | `switchLoopMax` / `switchLoopWindowMs` | `2` / `600000` | loop guard |
 | `rememberDirAccount` | `true` | per-directory active account |
 | `paletteKey` | `"ctrl+g"` | informational |
-
----
 
 ## Limitations (read these)
 
