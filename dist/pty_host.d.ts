@@ -9,12 +9,14 @@ export declare class PtyHost {
     private readonly events;
     private child;
     private expectExit;
+    /** Exit waiters for children we are terminating, keyed by child. */
+    private exitWaiters;
     constructor(bin: string, baseArgs: string[], cwd: string, events: PtyEvents);
     get alive(): boolean;
     spawn(extraArgs: string[], cols: number, rows: number): void;
     write(data: string): void;
     resize(cols: number, rows: number): void;
-    /** SIGTERM, wait, then SIGKILL. Marks the exit as expected. */
+    /** SIGTERM, wait for the exit, then SIGKILL. Marks the exit as expected. */
     terminate(): Promise<void>;
     /** Was the most recent exit one we initiated? */
     get expectedExit(): boolean;

@@ -54,3 +54,17 @@ test("extractConversationId: strict patterns", () => {
   assert.equal(extractConversationId("nothing here"), null);
   assert.equal(extractConversationId("resumed previous conversation\nmock-agy ready"), null);
 });
+
+test("detector: real error in the same chunk as an echo is still caught", () => {
+  const d = new LimitDetector();
+  d.noteUserInput("hi");
+  d.noteUserInput("please refactor this");
+  const ev = d.scan("please refactor this\r\nError: RESOURCE_EXHAUSTED: quota exceeded");
+  assert.ok(ev && ev.kind === "hard");
+});
+
+test("detector: pending (pasted, not yet submitted) input echo is ignored", () => {
+  const d = new LimitDetector();
+  d.notePendingInput("Error: RESOURCE_EXHAUSTED from my logs");
+  assert.equal(d.scan("Error: RESOURCE_EXHAUSTED from my logs"), null);
+});

@@ -165,6 +165,8 @@ async function addFlow(ctx, sessionRunning) {
             const res = child_process.spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
             if (res.error)
                 loginErr = res.error.message;
+            else if (res.status !== 0)
+                loginErr = res.status === null ? `stopped by ${res.signal}` : `exit code ${res.status}`;
             else
                 loginOk = true;
         }
@@ -173,6 +175,8 @@ async function addFlow(ctx, sessionRunning) {
         }
         term.enterRaw();
         if (!loginOk) {
+            if (prevToken)
+                await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
             (0, ui_1.err)(`Could not run ${(0, ui_1.cyan)(`agy ${cmd.join(" ")}`)} (${loginErr || "unknown error"}). ` +
                 `Check that agy is installed, or set a custom ${(0, ui_1.cyan)("loginCommand")} in the config.`);
             return;

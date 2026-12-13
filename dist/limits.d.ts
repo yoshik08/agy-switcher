@@ -2,6 +2,9 @@ import { LimitEvent } from "./types";
 export declare class LimitDetector {
     /** Lines the user submitted recently (to avoid matching their own pasted code). */
     private recentInput;
+    /** What the user is typing right now (pasted text is echoed before Enter). */
+    private pendingInput;
+    notePendingInput(line: string): void;
     noteUserInput(line: string): void;
     /** Scan a chunk of PTY output. Returns the strongest event, or null. */
     scan(chunk: string): LimitEvent | null;

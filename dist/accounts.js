@@ -72,6 +72,10 @@ function activeAccount(state) {
 }
 function findAccounts(state, query) {
     const q = query.toLowerCase();
+    // An exact name / email / id wins, so "work" isn't ambiguous next to "work2".
+    const exact = state.accounts.filter((a) => a.name.toLowerCase() === q || (a.email ?? "").toLowerCase() === q || a.id === query);
+    if (exact.length > 0)
+        return exact;
     return state.accounts.filter((a) => a.name.toLowerCase().includes(q) ||
         (a.email ?? "").toLowerCase().includes(q) ||
         a.id.toLowerCase().startsWith(q));

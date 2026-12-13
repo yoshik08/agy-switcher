@@ -27,6 +27,7 @@ class Application {
     outputWindow = "";
     lastHardLimitAt = 0;
     softNotice = null;
+    softTimer = null;
     doneResolve;
     done = new Promise((r) => (this.doneResolve = r));
     cmdEnv;
@@ -44,6 +45,8 @@ class Application {
             onPaletteOpen: (prefill) => this.openPalette(prefill),
             onPaletteKey: (ch) => this.onPaletteKey(ch),
             onBlockingKey: () => true,
+            onLineSubmit: (line) => this.detector.noteUserInput(line),
+            onLineChange: (line) => this.detector.notePendingInput(line),
         });
         this.palette = new palette_1.Palette(this.term, []);
         this.cmdEnv = {
@@ -195,10 +198,14 @@ class Application {
             this.softNotice = ev.signal;
             this.refreshStatus();
             (0, ui_1.info)((0, ui_1.dim)(`Heads up: ${who} — ${ev.signal}. Autoswitch will fire on a hard limit.`));
-            setTimeout(() => {
+            if (this.softTimer)
+                clearTimeout(this.softTimer);
+            this.softTimer = setTimeout(() => {
+                this.softTimer = null;
                 this.softNotice = null;
                 this.refreshStatus();
             }, 30_000);
+            this.softTimer.unref?.();
             return;
         }
         // Hard limit.
@@ -222,7 +229,10 @@ class Application {
         this.refreshStatus("switching…");
         const ctx = this.flowContext();
         const switched = await (0, flows_1.switchFlow)(ctx, null, `limit on ${who}`, ev.signal);
-        this.guard.record();
+        // Only real switches count towards the storm guard; "no other account"
+        // must not later masquerade as a limit storm.
+        if (switched)
+            this.guard.record();
         // Fresh output window so the old error can't retrigger.
         this.outputWindow = "";
         this.phase = "ready";
@@ -323,6 +333,8 @@ class Application {
     async shutdown() {
         if (this.phase !== "ended")
             this.phase = "ended";
+        if (this.softTimer)
+            clearTimeout(this.softTimer);
         this.router.detach();
         this.pty.killNow();
         this.term.restore();

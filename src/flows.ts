@@ -174,6 +174,8 @@ export async function addFlow(ctx: FlowContext, sessionRunning: boolean): Promis
     try {
       const res = child_process.spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
       if (res.error) loginErr = (res.error as Error).message;
+      else if (res.status !== 0)
+        loginErr = res.status === null ? `stopped by ${res.signal}` : `exit code ${res.status}`;
       else loginOk = true;
     } catch (e) {
       loginErr = e instanceof Error ? e.message : String(e);
@@ -181,6 +183,7 @@ export async function addFlow(ctx: FlowContext, sessionRunning: boolean): Promis
     term.enterRaw();
 
     if (!loginOk) {
+      if (prevToken) await setActiveToken(prevToken).catch(() => undefined);
       err(
         `Could not run ${cyan(`agy ${cmd.join(" ")}`)} (${loginErr || "unknown error"}). ` +
           `Check that agy is installed, or set a custom ${cyan("loginCommand")} in the config.`

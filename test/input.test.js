@@ -130,3 +130,58 @@ test("palette: unknown command still submits", () => {
   assert.equal(p.handleKey("\r"), "done");
   assert.deepEqual(p.result, { cmd: "frobnicate", args: [] });
 });
+
+/* ---- regression tests ---- */
+const { tokenizeKeys } = require("../dist/input.js");
+
+test("tokenizeKeys: whole escape sequences, lone esc, plain chars", () => {
+  assert.deepEqual(tokenizeKeys("a\x1b[Ab"), ["a", "\x1b[A", "b"]);
+  assert.deepEqual(tokenizeKeys("\x1bOB"), ["\x1bOB"]);
+  assert.deepEqual(tokenizeKeys("\x1b"), ["\x1b"]);
+  assert.deepEqual(tokenizeKeys("\x1b[200~hi\x1b[201~"), ["\x1b[200~", "h", "i", "\x1b[201~"]);
+});
+
+test("router: esc then slash on empty line still opens palette path correctly", () => {
+  const { r, events } = makeRouter();
+  r.handleKey("\x1b"); // bare Esc to agy
+  r.handleKey("\r");
+  r.handleKey("/");
+  assert.deepEqual(events.paletteOpened, ["/"]);
+});
+
+test("router: pasted slash and newline go to agy, not the palette", () => {
+  const { r, events } = makeRouter();
+  for (const k of tokenizeKeys("\x1b[200~/etc\r/x\x1b[201~")) r.handleKey(k);
+  assert.equal(events.paletteOpened.length, 0);
+  assert.ok(events.agy.includes("/"));
+});
+
+test("router: submitted line is reported", () => {
+  const submitted = [];
+  const r = new InputRouter({
+    onAgyKey: () => {},
+    onPaletteOpen: () => {},
+    onPaletteKey: () => {},
+    onBlockingKey: () => true,
+    onLineSubmit: (l) => submitted.push(l),
+  });
+  for (const ch of "hello 429\r") r.handleKey(ch);
+  assert.deepEqual(submitted, ["hello 429"]);
+});
+
+test("palette: arrow keys move the selection instead of cancelling", () => {
+  const { p } = makePalette();
+  p.open("/");
+  assert.equal(p.handleKey("\x1b[B"), "open");
+  assert.equal(p.isOpen, true);
+  assert.equal(p.handleKey("\r"), "done");
+  assert.deepEqual(p.result, { cmd: "accounts", args: [] });
+});
+
+test("palette: fuzzy command keeps its arguments", () => {
+  const { p } = makePalette();
+  p.open("/");
+  for (const ch of "sw work") p.handleKey(ch);
+  assert.equal(p.handleKey("\r"), "done");
+  assert.deepEqual(p.result, { cmd: "switch", args: ["work"] });
+});

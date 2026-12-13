@@ -18,6 +18,11 @@ const SOFT = [
 class LimitDetector {
     /** Lines the user submitted recently (to avoid matching their own pasted code). */
     recentInput = [];
+    /** What the user is typing right now (pasted text is echoed before Enter). */
+    pendingInput = "";
+    notePendingInput(line) {
+        this.pendingInput = line.trim().slice(-400);
+    }
     noteUserInput(line) {
         const t = line.trim();
         if (t) {
@@ -28,11 +33,15 @@ class LimitDetector {
     }
     /** Scan a chunk of PTY output. Returns the strongest event, or null. */
     scan(chunk) {
-        // If the chunk is just an echo of something the user typed, skip it.
-        const trimmed = chunk.replace(/[\r\n]+/g, " ").trim().slice(0, 400);
-        if (trimmed && this.recentInput.some((l) => trimmed.includes(l) || l.includes(trimmed))) {
-            return null;
+        // Remove anything that merely echoes what the user typed, then scan the
+        // rest. (Skipping the whole chunk would also hide a real error that
+        // arrives in the same chunk as an echo.)
+        let text = chunk;
+        for (const l of [this.pendingInput, ...this.recentInput]) {
+            if (l.length >= 3 && text.includes(l))
+                text = text.split(l).join(" ");
         }
+        chunk = text;
         for (const p of HARD) {
             if (p.re.test(chunk))
                 return { kind: "hard", signal: p.signal, at: Date.now() };

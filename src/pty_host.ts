@@ -11,6 +11,8 @@ export interface PtyEvents {
 export class PtyHost {
   private child: pty.IPty | null = null;
   private expectExit = false;
+  /** Exit waiters for children we are terminating, keyed by child. */
+  private exitWaiters = new Map<pty.IPty, () => void>();
 
   constructor(
     private readonly bin: string,
@@ -33,8 +35,21 @@ export class PtyHost {
       cwd: this.cwd,
       env: process.env as Record<string, string>,
     });
-    this.child.onData((d: string) => this.events.onData(d));
-    this.child.onExit(({ exitCode }) => {
+    const child = this.child;
+    child.onData((d: string) => {
+      // Ignore late output from a child we already let go of.
+      if (this.child === child) this.events.onData(d);
+    });
+    child.onExit(({ exitCode }) => {
+      const waiter = this.exitWaiters.get(child);
+      if (waiter) {
+        // A child we terminated on purpose: never report it as agy exiting,
+        // and never clobber a replacement child that may already be running.
+        this.exitWaiters.delete(child);
+        waiter();
+        return;
+      }
+      if (this.child !== child) return;
       this.child = null;
       this.events.onExit(exitCode);
     });
@@ -54,7 +69,7 @@ export class PtyHost {
     }
   }
 
-  /** SIGTERM, wait, then SIGKILL. Marks the exit as expected. */
+  /** SIGTERM, wait for the exit, then SIGKILL. Marks the exit as expected. */
   async terminate(): Promise<void> {
     const child = this.child;
     this.child = null;
@@ -62,28 +77,29 @@ export class PtyHost {
     this.expectExit = true;
     await new Promise<void>((resolve) => {
       let done = false;
+      let force: NodeJS.Timeout | undefined;
+      let giveUp: NodeJS.Timeout | undefined;
       const finish = () => {
-        if (!done) {
-          done = true;
-          clearInterval(probe);
-          clearTimeout(force);
-          resolve();
-        }
+        if (done) return;
+        done = true;
+        this.exitWaiters.delete(child);
+        if (force) clearTimeout(force);
+        if (giveUp) clearTimeout(giveUp);
+        resolve();
       };
-      const probe = setInterval(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          finish();
-        }
-      }, 120);
-      const force = setTimeout(() => {
+      this.exitWaiters.set(child, finish);
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* already gone */
+      }
+      force = setTimeout(() => {
         try {
           child.kill("SIGKILL");
         } catch {
           /* gone */
         }
-        setTimeout(finish, 300);
+        giveUp = setTimeout(finish, 1000);
       }, 2500);
     });
   }
@@ -95,6 +111,7 @@ export class PtyHost {
 
   killNow(): void {
     if (this.child) {
+      this.exitWaiters.set(this.child, () => undefined);
       try {
         this.child.kill("SIGKILL");
       } catch {

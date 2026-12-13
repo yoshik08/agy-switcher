@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.InputRouter = void 0;
+exports.tokenizeKeys = tokenizeKeys;
 /* Input routing with explicit modes.
  *
  *   agy      — keystrokes go to the agy PTY. We track a best-effort line
@@ -14,6 +15,47 @@ exports.InputRouter = void 0;
  * missed "/" — the user still has Ctrl+G. Nothing is ever misrouted silently.
  */
 const string_decoder_1 = require("string_decoder");
+/** Bracketed-paste markers: they wrap pasted text and don't move agy's cursor. */
+const PASTE_MARKERS = new Set(["\x1b[200~", "\x1b[201~"]);
+/**
+ * Split raw terminal input into keys: plain characters, and whole escape
+ * sequences (CSI "\x1b[...X", SS3 "\x1bOX", Alt+key "\x1bX"). A lone ESC at
+ * the end of a chunk is the Esc key itself.
+ */
+function tokenizeKeys(text) {
+    const chars = Array.from(text);
+    const out = [];
+    let i = 0;
+    while (i < chars.length) {
+        const c = chars[i];
+        if (c !== "\x1b" || i + 1 >= chars.length || chars[i + 1] === "\x1b") {
+            out.push(c);
+            i++;
+            continue;
+        }
+        const next = chars[i + 1];
+        if (next === "[") {
+            let j = i + 2;
+            while (j < chars.length) {
+                const code = chars[j].charCodeAt(0);
+                j++;
+                if (code >= 0x40 && code <= 0x7e)
+                    break;
+            }
+            out.push(chars.slice(i, j).join(""));
+            i = j;
+        }
+        else if (next === "O" && i + 2 < chars.length) {
+            out.push(chars.slice(i, i + 3).join(""));
+            i += 3;
+        }
+        else {
+            out.push(c + next);
+            i += 2;
+        }
+    }
+    return out;
+}
 const PALETTE_KEYS = new Set(["\x07"]); // Ctrl+G
 class InputRouter {
     events;
@@ -21,7 +63,7 @@ class InputRouter {
     decoder = new string_decoder_1.StringDecoder("utf8");
     line = "";
     lineTrusted = true;
-    esc = "";
+    inPaste = false;
     constructor(events) {
         this.events = events;
     }
@@ -31,9 +73,9 @@ class InputRouter {
     setMode(m) {
         this.mode = m;
         if (m === "agy") {
+            this.inPaste = false;
             this.line = "";
             this.lineTrusted = true;
-            this.esc = "";
         }
     }
     attach() {
@@ -44,10 +86,10 @@ class InputRouter {
     }
     onData = (data) => {
         const text = this.decoder.write(data);
-        for (const ch of text)
-            this.handleKey(ch);
+        for (const key of tokenizeKeys(text))
+            this.handleKey(key);
     };
-    /** Route a single keystroke. Public for testing. */
+    /** Route a single key (a character or a whole escape sequence). Public for testing. */
     handleKey(ch) {
         this.route(ch);
     }
@@ -65,18 +107,27 @@ class InputRouter {
         this.routeAgy(ch);
     }
     routeAgy(ch) {
-        // Escape sequences (arrows etc.): forward, distrust the line buffer.
-        if (this.esc) {
-            this.esc += ch;
+        this.routeAgyKey(ch);
+        this.events.onLineChange?.(this.lineTrusted ? this.line : "");
+    }
+    routeAgyKey(ch) {
+        // Escape sequences (arrows, Esc, Alt+key, paste markers): forward whole,
+        // and distrust the line buffer since agy may have moved its cursor.
+        if (PASTE_MARKERS.has(ch)) {
+            this.inPaste = ch === "\x1b[200~";
             this.events.onAgyKey(ch);
-            if (/[a-zA-Z~]/.test(ch)) {
-                this.esc = "";
-                this.lineTrusted = false;
-            }
             return;
         }
-        if (ch === "\x1b") {
-            this.esc = ch;
+        // Pasted text goes to agy verbatim: a pasted "/" or newline must not open
+        // the palette or count as a submit.
+        if (this.inPaste) {
+            if (this.lineTrusted)
+                this.line += ch === "\r" || ch === "\n" ? " " : ch;
+            this.events.onAgyKey(ch);
+            return;
+        }
+        if (ch.startsWith("\x1b")) {
+            this.lineTrusted = false;
             this.events.onAgyKey(ch);
             return;
         }
@@ -87,6 +138,8 @@ class InputRouter {
         switch (ch) {
             case "\r":
             case "\n":
+                if (this.lineTrusted && this.line.trim())
+                    this.events.onLineSubmit?.(this.line);
                 this.line = "";
                 this.lineTrusted = true;
                 this.events.onAgyKey(ch === "\n" ? "\r" : ch);

@@ -41,6 +41,7 @@ export class Application {
   private outputWindow = "";
   private lastHardLimitAt = 0;
   private softNotice: string | null = null;
+  private softTimer: NodeJS.Timeout | null = null;
   private doneResolve!: () => void;
   private done = new Promise<void>((r) => (this.doneResolve = r));
   private cmdEnv: CmdEnv;
@@ -63,6 +64,8 @@ export class Application {
       onPaletteOpen: (prefill) => this.openPalette(prefill),
       onPaletteKey: (ch) => this.onPaletteKey(ch),
       onBlockingKey: () => true,
+      onLineSubmit: (line) => this.detector.noteUserInput(line),
+      onLineChange: (line) => this.detector.notePendingInput(line),
     });
     this.palette = new Palette(this.term, []);
     this.cmdEnv = {
@@ -231,10 +234,13 @@ export class Application {
       this.softNotice = ev.signal;
       this.refreshStatus();
       info(dim(`Heads up: ${who} — ${ev.signal}. Autoswitch will fire on a hard limit.`));
-      setTimeout(() => {
+      if (this.softTimer) clearTimeout(this.softTimer);
+      this.softTimer = setTimeout(() => {
+        this.softTimer = null;
         this.softNotice = null;
         this.refreshStatus();
       }, 30_000);
+      this.softTimer.unref?.();
       return;
     }
 
@@ -265,7 +271,9 @@ export class Application {
     this.refreshStatus("switching…");
     const ctx = this.flowContext();
     const switched = await switchFlow(ctx, null, `limit on ${who}`, ev.signal);
-    this.guard.record();
+    // Only real switches count towards the storm guard; "no other account"
+    // must not later masquerade as a limit storm.
+    if (switched) this.guard.record();
     // Fresh output window so the old error can't retrigger.
     this.outputWindow = "";
     this.phase = "ready";
@@ -373,6 +381,7 @@ export class Application {
 
   private async shutdown(): Promise<void> {
     if (this.phase !== "ended") this.phase = "ended";
+    if (this.softTimer) clearTimeout(this.softTimer);
     this.router.detach();
     this.pty.killNow();
     this.term.restore();

@@ -13,6 +13,7 @@ export declare class Application {
     private outputWindow;
     private lastHardLimitAt;
     private softNotice;
+    private softTimer;
     private doneResolve;
     private done;
     private cmdEnv;

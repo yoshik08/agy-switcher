@@ -77,3 +77,10 @@ test("store: v2 save/load roundtrip", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("findAccounts: exact name beats prefix matches", () => {
+  const state = { accounts: [mkAccount("a1", "work", null), mkAccount("b2", "work2", null)] };
+  const m = findAccounts(state, "work");
+  assert.equal(m.length, 1);
+  assert.equal(m[0].id, "a1");
+});

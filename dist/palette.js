@@ -86,22 +86,21 @@ class Palette {
             default:
                 break;
         }
-        // Up/Down arrive as escape sequences; the router forwards them raw only in
-        // agy mode. In palette mode we get here only for single chars, so handle
-        // Ctrl+P / Ctrl+N as up/down.
-        if (ch === "\x10") {
+        // Up/Down: arrow keys (whole escape sequences from the router) or Ctrl+P / Ctrl+N.
+        if (ch === "\x10" || ch === "\x1b[A" || ch === "\x1bOA") {
             this.sel = Math.max(0, this.sel - 1);
             this.draw();
             return "open";
         }
-        if (ch === "\x0e") {
-            this.sel = Math.min(this.matches.length - 1, this.sel + 1);
+        if (ch === "\x0e" || ch === "\x1b[B" || ch === "\x1bOB") {
+            this.sel = Math.max(0, Math.min(this.matches.length - 1, this.sel + 1));
             this.draw();
             return "open";
         }
-        if (ch >= " " && ch !== "\x7f") {
+        // Any other escape sequence (left/right, function keys…) is ignored.
+        if (!ch.startsWith("\x1b") && ch >= " " && ch !== "\x7f") {
             this.buf = this.buf.slice(0, this.cursor) + ch + this.buf.slice(this.cursor);
-            this.cursor++;
+            this.cursor += ch.length;
             this.sel = 0;
             this.refilter();
             this.draw();
@@ -193,7 +192,7 @@ class Palette {
                 this._result = { cmd: name, args: parts.slice(1) };
             }
             else {
-                this._result = { cmd: m.name, args: [] };
+                this._result = { cmd: m.name, args: parts.slice(1) };
             }
         }
         this.erase();

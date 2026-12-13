@@ -60,15 +60,18 @@ class Terminal {
         if (this.statusReserved || !process.stdout.isTTY)
             return;
         const n = this.rows;
-        // Restrict scroll region to 1..N-1, then draw the bar on line N.
-        this.write(`\x1b[1;${n - 1}r`);
+        // Make sure the cursor isn't on line N (scroll one line if it is), then
+        // restrict the scroll region to 1..N-1. DECSTBM homes the cursor, so save
+        // and restore it around the change.
+        this.write(`\n\x1b[A\x1b7\x1b[1;${n - 1}r\x1b8`);
         this.statusReserved = true;
         this.renderStatus(this.lastStatus);
     }
     releaseStatus() {
         if (!this.statusReserved)
             return;
-        this.write("\x1b[r"); // reset scroll region to full screen
+        // Clear the bar, then reset the scroll region to full screen.
+        this.write(`\x1b7\x1b[${this.rows};1H\x1b[2K\x1b8\x1b7\x1b[r\x1b8`);
         this.statusReserved = false;
     }
     renderStatus(text) {
@@ -88,7 +91,7 @@ class Terminal {
             process.stdout.on("resize", () => {
                 // Re-pin the bar after a resize.
                 if (this.statusReserved) {
-                    this.write("\x1b[r");
+                    this.write("\x1b7\x1b[r\x1b8");
                     this.statusReserved = false;
                     this.reserveStatus();
                 }

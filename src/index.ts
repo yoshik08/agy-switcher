@@ -14,7 +14,7 @@
  */
 import { VERSION } from "./config";
 import { loadState, saveState } from "./store";
-import { activeAccount, ensureActiveSlot, registerAccount } from "./accounts";
+import { activeAccount, registerAccount } from "./accounts";
 import { findVaultOwner, getActiveToken, setActiveToken } from "./keyring";
 import { Application } from "./app";
 import { banner, bold, cyan, dim, err, HELP_TEXT, info, ok } from "./ui";
@@ -93,6 +93,13 @@ async function headlessAdd(): Promise<boolean> {
   const res = spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
   if (res.error) {
     err(`Could not run agy ${cmd.join(" ")}: ${(res.error as Error).message}`);
+    return false;
+  }
+  if (res.status !== 0) {
+    err(
+      `agy ${cmd.join(" ")} ${res.status === null ? `was stopped (${res.signal})` : `exited with code ${res.status}`}. Nothing was stored.`
+    );
+    if (prevToken) await setActiveToken(prevToken).catch(() => undefined);
     return false;
   }
   const captured = await getActiveToken().catch(() => null);

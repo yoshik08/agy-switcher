@@ -85,7 +85,15 @@ export function statusBar(state: State, cols: number, extra?: string): string {
   if (plain.length > cols) {
     left = `${dot} ${acct ? bold(acct.name) : dim("no account")}${mid}`;
   }
-  const gap = Math.max(1, cols - stripAnsi(left).length - stripAnsi(right).length);
+  const leftLen = stripAnsi(left).length;
+  const rightLen = stripAnsi(right).length;
+  if (leftLen + 1 + rightLen > cols) {
+    // Still too wide: drop the right side, and hard-truncate the left so the
+    // bar never wraps (a wrapped bar would scroll the pinned line away).
+    if (leftLen <= cols) return left;
+    return stripAnsi(left).slice(0, Math.max(0, cols - 1)) + "…";
+  }
+  const gap = cols - leftLen - rightLen;
   return `${left}${" ".repeat(gap)}${right}`;
 }
 

@@ -121,6 +121,12 @@ async function headlessAdd() {
         (0, ui_1.err)(`Could not run agy ${cmd.join(" ")}: ${res.error.message}`);
         return false;
     }
+    if (res.status !== 0) {
+        (0, ui_1.err)(`agy ${cmd.join(" ")} ${res.status === null ? `was stopped (${res.signal})` : `exited with code ${res.status}`}. Nothing was stored.`);
+        if (prevToken)
+            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
+        return false;
+    }
     const captured = await (0, keyring_1.getActiveToken)().catch(() => null);
     if (!captured) {
         (0, ui_1.err)("Login finished but no credential landed in the keyring. Nothing was stored.");

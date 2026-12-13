@@ -23,6 +23,50 @@ export interface RouterEvents {
   onPaletteKey(ch: string): void;
   /** Keystroke while a blocking flow runs. Return true if handled. */
   onBlockingKey(ch: string): boolean;
+  /** A line the user submitted to agy (best effort; only when tracking is trusted). */
+  onLineSubmit?(line: string): void;
+  /** The tracked input line changed (best effort; "" when untrusted or cleared). */
+  onLineChange?(line: string): void;
+}
+
+/** Bracketed-paste markers: they wrap pasted text and don't move agy's cursor. */
+const PASTE_MARKERS = new Set(["\x1b[200~", "\x1b[201~"]);
+
+/**
+ * Split raw terminal input into keys: plain characters, and whole escape
+ * sequences (CSI "\x1b[...X", SS3 "\x1bOX", Alt+key "\x1bX"). A lone ESC at
+ * the end of a chunk is the Esc key itself.
+ */
+export function tokenizeKeys(text: string): string[] {
+  const chars = Array.from(text);
+  const out: string[] = [];
+  let i = 0;
+  while (i < chars.length) {
+    const c = chars[i];
+    if (c !== "\x1b" || i + 1 >= chars.length || chars[i + 1] === "\x1b") {
+      out.push(c);
+      i++;
+      continue;
+    }
+    const next = chars[i + 1];
+    if (next === "[") {
+      let j = i + 2;
+      while (j < chars.length) {
+        const code = chars[j].charCodeAt(0);
+        j++;
+        if (code >= 0x40 && code <= 0x7e) break;
+      }
+      out.push(chars.slice(i, j).join(""));
+      i = j;
+    } else if (next === "O" && i + 2 < chars.length) {
+      out.push(chars.slice(i, i + 3).join(""));
+      i += 3;
+    } else {
+      out.push(c + next);
+      i += 2;
+    }
+  }
+  return out;
 }
 
 const PALETTE_KEYS = new Set(["\x07"]); // Ctrl+G
@@ -32,7 +76,7 @@ export class InputRouter {
   private decoder = new StringDecoder("utf8");
   private line = "";
   private lineTrusted = true;
-  private esc = "";
+  private inPaste = false;
 
   constructor(private readonly events: RouterEvents) {}
 
@@ -43,9 +87,9 @@ export class InputRouter {
   setMode(m: InputMode): void {
     this.mode = m;
     if (m === "agy") {
+      this.inPaste = false;
       this.line = "";
       this.lineTrusted = true;
-      this.esc = "";
     }
   }
 
@@ -59,10 +103,10 @@ export class InputRouter {
 
   private onData = (data: Buffer): void => {
     const text = this.decoder.write(data);
-    for (const ch of text) this.handleKey(ch);
+    for (const key of tokenizeKeys(text)) this.handleKey(key);
   };
 
-  /** Route a single keystroke. Public for testing. */
+  /** Route a single key (a character or a whole escape sequence). Public for testing. */
   handleKey(ch: string): void {
     this.route(ch);
   }
@@ -82,18 +126,27 @@ export class InputRouter {
   }
 
   private routeAgy(ch: string): void {
-    // Escape sequences (arrows etc.): forward, distrust the line buffer.
-    if (this.esc) {
-      this.esc += ch;
+    this.routeAgyKey(ch);
+    this.events.onLineChange?.(this.lineTrusted ? this.line : "");
+  }
+
+  private routeAgyKey(ch: string): void {
+    // Escape sequences (arrows, Esc, Alt+key, paste markers): forward whole,
+    // and distrust the line buffer since agy may have moved its cursor.
+    if (PASTE_MARKERS.has(ch)) {
+      this.inPaste = ch === "\x1b[200~";
       this.events.onAgyKey(ch);
-      if (/[a-zA-Z~]/.test(ch)) {
-        this.esc = "";
-        this.lineTrusted = false;
-      }
       return;
     }
-    if (ch === "\x1b") {
-      this.esc = ch;
+    // Pasted text goes to agy verbatim: a pasted "/" or newline must not open
+    // the palette or count as a submit.
+    if (this.inPaste) {
+      if (this.lineTrusted) this.line += ch === "\r" || ch === "\n" ? " " : ch;
+      this.events.onAgyKey(ch);
+      return;
+    }
+    if (ch.startsWith("\x1b")) {
+      this.lineTrusted = false;
       this.events.onAgyKey(ch);
       return;
     }
@@ -104,6 +157,7 @@ export class InputRouter {
     switch (ch) {
       case "\r":
       case "\n":
+        if (this.lineTrusted && this.line.trim()) this.events.onLineSubmit?.(this.line);
         this.line = "";
         this.lineTrusted = true;
         this.events.onAgyKey(ch === "\n" ? "\r" : ch);
