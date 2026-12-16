@@ -1,5 +1,5 @@
 <h1 align="center">geminiswitcher</h1>
-
+HALTED!!
 <p align="center">
   <a href="https://www.npmjs.com/package/geminiswitcher"><img alt="npm version" src="https://img.shields.io/npm/v/geminiswitcher?label=version&color=f5f5f7&style=for-the-badge&labelColor=1c1c1e"></a>
   <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-f5f5f7?style=for-the-badge&labelColor=1c1c1e">
