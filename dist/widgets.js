@@ -133,6 +133,7 @@ class Palette {
     constructor(commands, prefill = "/") {
         this.commands = commands;
         this.edit = new LineEdit(prefill.startsWith("/") ? prefill : "/" + prefill);
+        this.selectExact();
     }
     get text() {
         return this.edit.buf;
@@ -199,16 +200,25 @@ class Palette {
                 this.edit.set("/" + this.edit.buf);
             if (this.edit.cursor === 0)
                 this.edit.cursor = 1;
-            this.sel = 0;
+            this.selectExact();
         }
         return KEEP;
+    }
+    // Typing an exact name should highlight it even when a longer prefix
+    // match is listed first. Subsequent arrow keys always override that choice.
+    selectExact() {
+        const arg = this.argMode();
+        // Command matches are already scored with exact names first.
+        this.sel = arg ? Math.max(0, arg.choices.findIndex((c) => c.value.toLowerCase() === arg.partial.toLowerCase())) : 0;
     }
     complete() {
         const arg = this.argMode();
         if (arg) {
             const c = arg.choices[this.sel];
-            if (c)
+            if (c) {
                 this.edit.set(`/${this.parts().name} ${c.value}`);
+                this.selectExact();
+            }
             return;
         }
         const m = this.matches()[this.sel];
@@ -221,14 +231,10 @@ class Palette {
         const { name, rest } = this.parts();
         if (arg) {
             const typed = arg.partial;
-            const exact = arg.choices.find((c) => c.value.toLowerCase() === typed.toLowerCase());
-            const chosen = exact?.value ?? arg.choices[this.sel]?.value ?? typed;
+            const chosen = arg.choices[this.sel]?.value ?? typed;
             return done({ cmd: arg.cmd.name, args: chosen ? [chosen] : [] });
         }
         const args = rest.split(/\s+/).filter(Boolean);
-        const exact = this.find(name);
-        if (exact)
-            return done({ cmd: exact.name, args });
         const m = this.matches()[this.sel];
         if (m)
             return done({ cmd: m.name, args });

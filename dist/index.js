@@ -42,7 +42,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
  * Options:
  *   --help, -h        Show help
  *   --version, -v     Show version
- *   --add             Add an account (agy auth login) and exit
+ *   --add             Add an account (agy login) and exit
  *   --agy-path <bin>  Override the agy binary
  *
  * Everything else is forwarded to agy on every launch.
@@ -109,7 +109,7 @@ function printUsage() {
         "  --help, -h       Show this help",
         "  --version, -v    Show version",
         "  --add            Add an account and exit (no session)",
-        "  --agy-path <bin> Use a different agy binary",
+        "  --agy-path <bin> Use a different agy binary for this run",
         "",
         "All other arguments are forwarded to agy on every launch.",
         "",
@@ -118,46 +118,29 @@ function printUsage() {
     ].join("\n"));
 }
 /** Headless /add for --add and first-run (no application session). */
-async function headlessAdd() {
-    const { loadState: ls, saveState: ss } = await Promise.resolve().then(() => __importStar(require("./store")));
-    const state = ls();
-    const prevToken = await (0, keyring_1.getActiveToken)().catch(() => null);
+async function headlessAdd(state, agyPath) {
     const cmd = state.settings.loginCommand;
-    if (!(0, pty_host_1.resolveBin)(state.settings.agyPath)) {
-        err(`can't find ${(0, style_1.bold)(state.settings.agyPath)} on your PATH.`);
+    if (!(0, pty_host_1.resolveBin)(agyPath)) {
+        err(`can't find ${(0, style_1.bold)(agyPath)} on your PATH.`);
         ui_1.cli.line((0, style_1.muted)(`  install the Antigravity CLI, or point at it with ${(0, style_1.bold)("--agy-path /path/to/agy")}`));
         return false;
     }
     info(`Running ${cyan(`agy ${cmd.join(" ")}`)} — complete the Google login in your browser…`);
-    const { spawnSync } = await Promise.resolve().then(() => __importStar(require("child_process")));
-    const res = spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
-    if (res.error) {
-        err(`Could not run agy ${cmd.join(" ")}: ${res.error.message}`);
+    let captured;
+    try {
+        captured = await (0, flows_1.runLogin)(agyPath, cmd);
+    }
+    catch (e) {
+        err(e instanceof Error ? e.message : String(e));
         return false;
     }
-    if (res.status !== 0) {
-        err(`agy ${cmd.join(" ")} ${res.status === null ? `was stopped (${res.signal})` : `exited with code ${res.status}`}. Nothing was stored.`);
-        if (prevToken)
-            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
-        return false;
-    }
-    const captured = await (0, keyring_1.getActiveToken)().catch(() => null);
-    if (!captured) {
-        err("Login finished but no credential landed in the keyring. Nothing was stored.");
-        if (prevToken)
-            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
-        return false;
-    }
-    const dup = await (0, keyring_1.findVaultOwner)(captured, state.accounts.map((a) => a.id)).catch(() => null);
+    const dup = await (0, keyring_1.findVaultOwner)(captured, state.accounts.map((a) => a.id));
     if (dup) {
         const existing = state.accounts.find((a) => a.id === dup);
         err(`That Google account is already added as "${existing?.name ?? dup}".`);
-        if (prevToken)
-            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
         return false;
     }
-    const { extractEmail } = await Promise.resolve().then(() => __importStar(require("./accounts")));
-    const suggestion = (0, flows_1.suggestName)(extractEmail(captured), state.accounts.map((a) => a.name));
+    const suggestion = (0, flows_1.suggestName)((0, accounts_1.extractEmail)(captured), state.accounts.map((a) => a.name));
     const taken = (n) => state.accounts.some((a) => a.name.toLowerCase() === n.toLowerCase());
     let name = "";
     for (;;) {
@@ -178,13 +161,8 @@ async function headlessAdd() {
     const account = await (0, accounts_1.registerAccount)(state, name, captured);
     ok(`Stored "${account.name}"${account.email ? ` <${account.email}>` : ""} in the OS keyring.`);
     if (!state.activeAccountId) {
-        state.activeAccountId = account.id;
-        account.lastUsed = new Date().toISOString();
-        ss(state);
+        await (0, accounts_1.activate)(state, account);
         ok(`"${account.name}" is now the active account.`);
-    }
-    else if (prevToken) {
-        await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
     }
     return true;
 }
@@ -207,11 +185,10 @@ async function main() {
         return;
     }
     const state = (0, store_1.loadState)();
-    if (opts.agyPath)
-        state.settings.agyPath = opts.agyPath;
+    const agyPath = opts.agyPath ?? state.settings.agyPath;
     (0, store_1.saveState)(state);
     if (opts.addOnly) {
-        const okAdded = await headlessAdd();
+        const okAdded = await headlessAdd(state, agyPath);
         process.exitCode = okAdded ? 0 : 1;
         return;
     }
@@ -222,23 +199,20 @@ async function main() {
         ui_1.cli.line();
         info("no accounts yet — let's connect your first Google account.");
         info(dim(`this runs ${cyan("agy " + state.settings.loginCommand.join(" "))} and keeps the token in your OS keyring.`));
-        const okAdded = await headlessAdd();
-        if (!okAdded || (0, store_1.loadState)().accounts.length === 0) {
+        const okAdded = await headlessAdd(state, agyPath);
+        if (!okAdded || state.accounts.length === 0) {
             err("No accounts configured. Run with --add to try again.");
             process.exitCode = 1;
             return;
         }
     }
-    const fresh = (0, store_1.loadState)();
-    if (opts.agyPath)
-        fresh.settings.agyPath = opts.agyPath;
-    const acct = (0, accounts_1.activeAccount)(fresh);
+    const acct = (0, accounts_1.activeAccount)(state);
     if (!acct) {
         err("No active account is set. This is a bug — please report it.");
         process.exitCode = 1;
         return;
     }
-    const app = new app_1.Application(fresh, opts.agyArgs, process.cwd());
+    const app = new app_1.Application(state, opts.agyArgs, process.cwd(), agyPath);
     await app.run();
 }
 main().catch((e) => {

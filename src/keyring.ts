@@ -88,3 +88,28 @@ export async function findVaultOwner(
   }
   return null;
 }
+
+/** The caller must stop the session if the active slot is no longer known. */
+export class LoginRestoreError extends Error {}
+
+/** Borrow agy's single slot only for the duration of the login subprocess. */
+export async function captureLogin(login: () => Promise<void>): Promise<string> {
+  const previous = await getActiveToken();
+  try {
+    await login();
+    const captured = await getActiveToken();
+    if (!captured) throw new Error("Login finished but no credential appeared in the keyring.");
+    return captured;
+  } finally {
+    try {
+      if (previous === null) {
+        await lib().deletePassword(ACTIVE_SERVICE, ACTIVE_ACCOUNT);
+      } else {
+        await setActiveToken(previous);
+      }
+      if ((await getActiveToken()) !== previous) throw new Error("keyring verification failed");
+    } catch {
+      throw new LoginRestoreError("Could not restore the original keyring slot. Stopping session. Check agy login --status before restarting.");
+    }
+  }
+}

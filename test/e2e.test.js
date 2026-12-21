@@ -3,7 +3,7 @@
  *
  * Covers: startup card + status bar, palette over agy and exact restore,
  * hard-limit autoswitch (token swap + `agy -c` relaunch), autoswitch off,
- * and the full /add flow (agy auth login → name dialog → switch → resume).
+ * and the full /add flow (agy login → name dialog → switch → resume).
  */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -25,10 +25,10 @@ function writeMockAgy(dir) {
     [
       "#!/bin/bash",
       'echo "mock-agy args: $*" >> "$MOCK_AGY_LOG"',
-      'if [ "$1" = "auth" ] && [ "$2" = "login" ]; then',
+      'if [ "$1" = "login" ]; then',
       '  echo "mock login: opening browser"',
       `  node -e 'const fs=require("fs");const F=process.env.KEYTAR_FILE;const kv=JSON.parse(fs.readFileSync(F,"utf8"));kv["gemini:antigravity"]=JSON.stringify({email:"fresh.face@gmail.com"});fs.writeFileSync(F,JSON.stringify(kv))'`,
-      "  exit 0",
+      '  exit "${MOCK_LOGIN_EXIT:-0}"',
       "fi",
       'echo "mock-agy ready ($*) Google AI Pro 64% remaining"',
       "printf '> '",
@@ -63,7 +63,7 @@ function writeFakeKeytar(dir) {
       "function note(op, s, a) { if (log) fs.appendFileSync(log, op + ' ' + s + ':' + a + '\\n'); }",
       "module.exports = {",
       "  getPassword: async (s, a) => { const kv = rd(); return (s + ':' + a) in kv ? kv[s + ':' + a] : null; },",
-      "  setPassword: async (s, a, p) => { const kv = rd(); kv[s + ':' + a] = p; wr(kv); note('set', s, a); },",
+      "  setPassword: async (s, a, p) => { if (process.env.FAIL_RESTORE && p === 'TOKEN_A') throw new Error('locked'); const kv = rd(); kv[s + ':' + a] = p; wr(kv); note('set', s, a); },",
       "  deletePassword: async (s, a) => { const kv = rd(); delete kv[s + ':' + a]; wr(kv); note('del', s, a); },",
       "};",
       "",
@@ -86,7 +86,7 @@ function seed(dir, { autoswitch }) {
         { id: "id-personal", name: "personal", email: "p@gmail.com", plan: "AI Pro", addedAt: now, lastUsed: now, lastQuota: null },
         { id: "id-work", name: "work", email: "w@gmail.com", plan: "AI Pro", addedAt: now, lastUsed: null, lastQuota: null },
       ],
-      settings: { autoswitch, forwardUsageToAgy: false, limitCooldownMs: 1000, switchLoopMax: 5, switchLoopWindowMs: 60000 },
+      settings: { agyPath: "configured-agy", autoswitch, forwardUsageToAgy: false, limitCooldownMs: 1000, switchLoopMax: 5, switchLoopWindowMs: 60000 },
       dirPrefs: {},
     }),
     { mode: 0o600 }
@@ -109,6 +109,10 @@ async function session(opts, body) {
   const agy = writeMockAgy(dir);
   const fakeNm = writeFakeKeytar(dir);
   const { cfg, keyring } = seed(dir, opts);
+  if (opts.firstRun) {
+    fs.writeFileSync(path.join(cfg, "state.json"), JSON.stringify({ settings: { agyPath: "configured-agy" } }));
+    fs.writeFileSync(keyring, "{}");
+  }
   const agyLog = path.join(dir, "agy.log");
   const keyringLog = path.join(dir, "keyring.log");
   fs.writeFileSync(agyLog, "");
@@ -127,7 +131,7 @@ M._resolveFilename = function (req, ...rest) {
   );
 
   const term = new Terminal({ cols: COLS, rows: ROWS, scrollback: 500, allowProposedApi: true });
-  const child = pty.spawn("node", ["-r", preload, DIST, "--agy-path", agy], {
+  const child = pty.spawn("node", ["-r", preload, DIST, "--agy-path", agy, ...(opts.addOnly ? ["--add"] : [])], {
     name: "xterm-256color",
     cols: COLS,
     rows: ROWS,
@@ -138,10 +142,24 @@ M._resolveFilename = function (req, ...rest) {
       KEYTAR_FILE: keyring,
       MOCK_AGY_LOG: agyLog,
       MOCK_KEYRING_LOG: keyringLog,
+      FAIL_RESTORE: opts.failRestore ? "1" : "",
+      MOCK_LOGIN_EXIT: String(opts.loginExit ?? 0),
       NO_COLOR: "",
     },
   });
   child.onData((d) => term.write(d));
+  const exited = new Promise((resolve) => child.onExit(resolve));
+  const waitForExit = async () => {
+    let timer;
+    try {
+      return await Promise.race([
+        exited,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("CLI failed to exit")), 6000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const screen = () =>
     new Promise((res) =>
@@ -165,7 +183,7 @@ M._resolveFilename = function (req, ...rest) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   try {
-    await body({ child, screen, text, waitFor, sleep, cfg, agyLog, keyringLog, keyring });
+    await body({ child, waitForExit, screen, text, waitFor, sleep, cfg, agyLog, keyringLog, keyring });
   } finally {
     try {
       child.kill();
@@ -235,11 +253,11 @@ test("e2e: autoswitch off leaves account and process alone", async () => {
   });
 }, { timeout: 60000 });
 
-test("e2e: /add runs agy auth login, names the account, switches, resumes", async () => {
+test("e2e: /add runs agy login, names the account, switches, resumes", async () => {
   await session({ autoswitch: true }, async ({ child, waitFor, sleep, cfg, agyLog, keyring }) => {
     await waitFor(/mock-agy ready/, "agy startup");
     child.write("/add\r");
-    await waitFor(/hands the terminal to agy auth login/, "confirm dialog");
+    await waitFor(/hands the terminal to agy login/, "confirm dialog");
     child.write("1");
     await waitFor(/name this account/, "name dialog", 15000);
     await waitFor(/signed in as fresh\.face@gmail\.com/, "email parsed");
@@ -255,8 +273,74 @@ test("e2e: /add runs agy auth login, names the account, switches, resumes", asyn
     assert.ok(added, "account stored");
     assert.equal(added.email, "fresh.face@gmail.com");
     assert.equal(state.activeAccountId, added.id);
+    assert.equal(state.settings.agyPath, "configured-agy");
     const kv = JSON.parse(fs.readFileSync(keyring, "utf8"));
     assert.ok(kv[`geminiswitcher:account:${added.id}`], "token in vault");
-    assert.match(fs.readFileSync(agyLog, "utf8"), /args: auth login/);
+    assert.match(fs.readFileSync(agyLog, "utf8"), /args: login/);
   });
 }, { timeout: 60000 });
+
+test("e2e: /quit exits the wrapper without another keystroke", async () => {
+  await session({ autoswitch: true }, async ({ child, waitFor, waitForExit }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    child.write("/quit\r");
+    assert.equal((await waitForExit()).exitCode, 0);
+  });
+});
+
+test("e2e: cancelling /add leaves the original slot and config intact", async () => {
+  await session({ autoswitch: true }, async ({ child, waitFor, cfg, keyring }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    child.write("/add\r");
+    await waitFor(/hands the terminal to agy login/, "confirmation");
+    child.write("1");
+    await waitFor(/name this account/, "name dialog");
+    const slot = () => JSON.parse(fs.readFileSync(keyring, "utf8"))["gemini:antigravity"];
+    assert.equal(slot(), "TOKEN_A");
+    child.write("\x1b");
+    await waitFor(/mock-agy ready \(-c\)/, "agy resumed");
+    assert.equal(slot(), "TOKEN_A");
+    const state = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
+    assert.equal(state.activeAccountId, "id-personal");
+    assert.equal(state.accounts.length, 2);
+    assert.equal(state.settings.agyPath, "configured-agy");
+  });
+});
+
+test("e2e: a keyring failure stops /add without relaunching agy under the wrong account", async () => {
+  await session({ autoswitch: true, failRestore: true }, async ({ child, waitFor, waitForExit, agyLog }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    child.write("/add\r");
+    await waitFor(/hands the terminal to agy login/, "confirmation");
+    child.write("1");
+    await waitFor(/Could not restore the original keyring slot/, "restore failure");
+    assert.equal((await waitForExit()).exitCode, 1);
+    assert.doesNotMatch(fs.readFileSync(agyLog, "utf8"), /args: -c/);
+  });
+});
+
+test("e2e: --add on an empty keyring activates the first account and keeps the configured binary", async () => {
+  await session({ firstRun: true, addOnly: true }, async ({ child, waitFor, waitForExit, cfg, keyring }) => {
+    await waitFor(/name this account/, "name prompt");
+    assert.deepEqual(JSON.parse(fs.readFileSync(keyring, "utf8")), {});
+    child.write("first\r");
+    assert.equal((await waitForExit()).exitCode, 0);
+    const state = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
+    assert.equal(state.settings.agyPath, "configured-agy");
+    assert.equal(state.accounts[0].name, "first");
+    assert.equal(state.activeAccountId, state.accounts[0].id);
+    const kv = JSON.parse(fs.readFileSync(keyring, "utf8"));
+    assert.match(kv["gemini:antigravity"], /fresh\.face/);
+    assert.equal(kv["gemini:antigravity"], kv[`geminiswitcher:account:${state.activeAccountId}`]);
+  });
+});
+
+test("e2e: --add restores the prior slot if login changes it and then fails", async () => {
+  await session({ addOnly: true, loginExit: 2 }, async ({ waitForExit, cfg, keyring }) => {
+    assert.equal((await waitForExit()).exitCode, 1);
+    assert.equal(JSON.parse(fs.readFileSync(keyring, "utf8"))["gemini:antigravity"], "TOKEN_A");
+    const state = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
+    assert.equal(state.accounts.length, 2);
+    assert.equal(state.settings.agyPath, "configured-agy");
+  });
+});

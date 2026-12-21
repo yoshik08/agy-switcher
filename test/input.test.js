@@ -201,3 +201,19 @@ test("router: ctrl+g mid-line keeps the line (slash after it still goes to agy)"
   r.resetLine();
   assert.equal(r.lineEmpty, true);
 });
+
+test("palette: Enter follows the highlight even after typing an exact account or command", () => {
+  const { stripAnsi } = require("../dist/style.js");
+  const commands = [
+    { ...CMDS[0], completeArg: (p) => ["work2", "work"].filter((n) => n.startsWith(p)).map((value) => ({ value })) },
+    { name: "switcher", usage: "/switcher", description: "other command" },
+  ];
+  const p = new Palette(commands);
+  run(p, [..."switch work"]);
+  const selected = () => p.render(60, 10).map(stripAnsi).find((line) => line.includes("❯"));
+  assert.match(selected(), /❯ work\s/);
+  p.key("\x1b[B");
+  assert.match(selected(), /❯ work2\s/);
+  assert.deepEqual(p.key("\r").value, { cmd: "switch", args: ["work2"] });
+  assert.equal(run(new Palette(commands), [..."switch", "\x1b[B", "\r"]).value.cmd, "switcher");
+});

@@ -111,3 +111,37 @@ test("screen: printBlock starts on a fresh line", async () => {
   assert.equal(v[0].trimEnd(), "prompt>");
   assert.equal(v[1], "record");
 });
+
+test("screen: status redraws cannot interrupt fragmented child sequences", async () => {
+  const { screen, view, writes } = harness();
+  await screen.reserveStatus();
+  for (const seq of ["\x1b[r", "\x1b[1;99r", "\x1b[2J", "\x1b[?25l", "\x1b7"]) {
+    for (const c of seq) {
+      screen.child(c);
+      screen.setStatus("BAR");
+    }
+  }
+  await screen.showOverlay(["dialog"]);
+  screen.child("\x1b[");
+  screen.child("r");
+  await screen.hideOverlay();
+  for (let i = 0; i < 15; i++) screen.child("line " + i + "\r\n");
+  await screen.flush();
+  assert.equal((await view())[9], "BAR");
+  assert.equal((await view())[7], "line 14");
+  assert.ok(writes.includes("\x1b[2J"));
+  assert.ok(writes.includes("\x1b[?25l"));
+  assert.ok(!writes.join("").includes("\x1b[?25h"));
+  assert.ok(!writes.join("").includes("\x1b[r"));
+  assert.ok(!writes.join("").includes("\x1b[1;99r"));
+  assert.ok(!writes.at(-1).includes("\x1b7"));
+});
+
+test("screen: incomplete escape bytes cannot leak into a replacement process", async () => {
+  const { screen, view } = harness();
+  screen.child("first\x1b[");
+  screen.resetChild();
+  screen.child("resume");
+  await screen.flush();
+  assert.equal((await view())[0], "firstresume");
+});

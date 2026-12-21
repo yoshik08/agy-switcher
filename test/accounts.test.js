@@ -60,7 +60,7 @@ test("store: v2 save/load roundtrip", () => {
     assert.equal(s.version, 2);
     assert.equal(s.accounts.length, 0);
     assert.equal(s.settings.autoswitch, true);
-    assert.deepEqual(s.settings.loginCommand, ["auth", "login"]);
+    assert.deepEqual(s.settings.loginCommand, ["login"]);
     assert.deepEqual(s.dirPrefs, {});
     s.accounts.push(mkAccount("x1", "testy", null));
     s.settings.autoswitch = false;
@@ -83,4 +83,28 @@ test("findAccounts: exact name beats prefix matches", () => {
   const m = findAccounts(state, "work");
   assert.equal(m.length, 1);
   assert.equal(m[0].id, "a1");
+});
+
+test("store: migrate only the old default once and preserve custom login arguments", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gsw-migrate-"));
+  const previous = process.env.GEMINISWITCHER_DIR;
+  process.env.GEMINISWITCHER_DIR = dir;
+  try {
+    const { loadState, saveState } = require("../dist/store.js");
+    const seed = (loginCommand) => fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ settings: { loginCommand } }));
+    seed(["login", "--no-browser"]);
+    assert.deepEqual(loadState().settings.loginCommand, ["login", "--no-browser"]);
+    seed(["auth", "login"]);
+    const state = loadState();
+    assert.deepEqual(state.settings.loginCommand, ["login"]);
+    saveState(state);
+    const legacy = loadState();
+    legacy.settings.loginCommand = ["auth", "login"];
+    saveState(legacy);
+    assert.deepEqual(loadState().settings.loginCommand, ["auth", "login"]);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINISWITCHER_DIR;
+    else process.env.GEMINISWITCHER_DIR = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

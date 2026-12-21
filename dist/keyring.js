@@ -1,11 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.LoginRestoreError = void 0;
 exports.getActiveToken = getActiveToken;
 exports.setActiveToken = setActiveToken;
 exports.getVaultToken = getVaultToken;
 exports.setVaultToken = setVaultToken;
 exports.deleteVaultToken = deleteVaultToken;
 exports.findVaultOwner = findVaultOwner;
+exports.captureLogin = captureLogin;
 /* OS keyring access via keytar.
  *
  * Two namespaces:
@@ -90,4 +92,34 @@ async function findVaultOwner(token, accountIds) {
             return id;
     }
     return null;
+}
+/** The caller must stop the session if the active slot is no longer known. */
+class LoginRestoreError extends Error {
+}
+exports.LoginRestoreError = LoginRestoreError;
+/** Borrow agy's single slot only for the duration of the login subprocess. */
+async function captureLogin(login) {
+    const previous = await getActiveToken();
+    try {
+        await login();
+        const captured = await getActiveToken();
+        if (!captured)
+            throw new Error("Login finished but no credential appeared in the keyring.");
+        return captured;
+    }
+    finally {
+        try {
+            if (previous === null) {
+                await lib().deletePassword(config_1.ACTIVE_SERVICE, config_1.ACTIVE_ACCOUNT);
+            }
+            else {
+                await setActiveToken(previous);
+            }
+            if ((await getActiveToken()) !== previous)
+                throw new Error("keyring verification failed");
+        }
+        catch {
+            throw new LoginRestoreError("Could not restore the original keyring slot. Stopping session. Check agy login --status before restarting.");
+        }
+    }
 }

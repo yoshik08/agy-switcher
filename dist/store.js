@@ -65,10 +65,11 @@ function loadState() {
             settings: (0, config_1.withDefaults)(parsed.settings ?? {}),
             dirPrefs: parsed.dirPrefs && typeof parsed.dirPrefs === "object" ? parsed.dirPrefs : {},
         };
-        // Migrate v1 loginCommands -> v2 loginCommand (correct flow only).
-        const v1 = parsed;
-        if (v1.settings?.loginCommands && !parsed.settings?.loginCommand) {
-            merged.settings.loginCommand = ["auth", "login"];
+        // Older versions persisted the default even when nobody configured it.
+        // Only migrate once, so a legacy CLI can still opt back in.
+        const cmd = merged.settings.loginCommand;
+        if (!parsed.loginCommandMigrated && cmd.length === 2 && cmd[0] === "auth" && cmd[1] === "login") {
+            merged.settings.loginCommand = base.settings.loginCommand;
         }
         if (typeof parsed.autoswitch === "boolean")
             merged.settings.autoswitch = parsed.autoswitch;
@@ -84,6 +85,7 @@ function saveState(state) {
     const dir = (0, config_1.configDir)();
     fs.mkdirSync(dir, { recursive: true });
     state.version = 2;
+    state.loginCommandMigrated = true;
     state.autoswitch = state.settings.autoswitch;
     const tmp = path.join(dir, `.state.json.${process.pid}.tmp`);
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });

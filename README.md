@@ -1,5 +1,4 @@
 <h1 align="center">✦ geminiswitcher</h1>
-HALTED!!
 <p align="center">
   <a href="https://www.npmjs.com/package/geminiswitcher"><img alt="npm version" src="https://img.shields.io/npm/v/geminiswitcher?label=version&color=f5f5f7&style=for-the-badge&labelColor=1c1c1e"></a>
   <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-f5f5f7?style=for-the-badge&labelColor=1c1c1e">
@@ -58,7 +57,7 @@ cd ~/projects/foo
 geminiswitcher
 ```
 
-If no accounts exist, geminiswitcher walks you through adding one. It runs agy's login (`agy auth login` by default; see the [FAQ](#faq) if yours differs) and copies the resulting credential into its own vault in your OS keyring. It suggests a name from the email address, and you're in. Each directory remembers which account it last used.
+If no accounts exist, geminiswitcher walks you through adding one. It runs `agy login` and copies the resulting credential into its own vault in your OS keyring. See the [FAQ](#faq) if your CLI uses a different login command. It suggests a name from the email address, and you're in. Each directory remembers which account it last used.
 
 You can also add accounts without starting a session:
 
@@ -117,8 +116,10 @@ No, but it interrupts whatever is in flight. agy holds its token in memory, so a
 **Does the palette mess up agy's screen?**
 No. geminiswitcher keeps a cell-for-cell mirror of the screen (a headless xterm). A dialog is drawn over the bottom rows, any agy output that arrives meanwhile is held back, and when the dialog closes, the exact cells underneath (colours included) are repainted before the held output is released. The end-to-end tests check this byte for byte.
 
-**My agy signs in with `agy login`, not `agy auth login`.**
-The login command is configurable. Set `"loginCommand": ["login"]` under `settings` in `~/.config/geminiswitcher/state.json`. If the login fails, geminiswitcher tells you and stores nothing.
+**Which login command does agy use?**
+[Google's CLI reference](https://antigravity.google/docs/cli/reference/) documents `agy login`. On upgrade, geminiswitcher changes the previous default `["auth", "login"]` to `["login"]` once. If your build needs different arguments, edit `settings.loginCommand` in `~/.config/geminiswitcher/state.json` after the first run.
+
+The switcher restores the original keyring slot before asking for a name. If restoration fails, it stops the session so agy cannot resume under the wrong account. Check the keyring and sign-in status before restarting.
 
 **Can I run two sessions on different accounts?**
 Not at the same time. agy reads one machine-wide keyring slot, so the second activation wins.
@@ -157,8 +158,8 @@ Most settings can be changed in `/config`. All of them live in `state.json` unde
 | Key | Default | Notes |
 |---|---|---|
 | `autoswitch` | `true` | master switch (also `/autoswitch`) |
-| `agyPath` | `"agy"` | also `--agy-path`; checked on startup with a friendly error |
-| `loginCommand` | `["auth","login"]` | the args geminiswitcher runs to sign agy in |
+| `agyPath` | `"agy"` | `--agy-path <bin>` overrides this for one invocation, including login and relaunches |
+| `loginCommand` | `["login"]` | the args geminiswitcher runs to sign agy in |
 | `resumeArgs` | `["-c"]` | used on every relaunch |
 | `preferConversationId` | `true` | use `--conversation <id>` when one was observed |
 | `forwardUsageToAgy` | `true` | `/usage` also asks agy live |

@@ -43,10 +43,11 @@ export class Application {
   constructor(
     private state: State,
     private readonly agyArgs: string[],
-    private readonly cwd: string
+    private readonly cwd: string,
+    private readonly agyPath = state.settings.agyPath
   ) {
     this.guard = new SwitchGuard(state.settings.switchLoopMax, state.settings.switchLoopWindowMs);
-    this.pty = new PtyHost(state.settings.agyPath, agyArgs, cwd, {
+    this.pty = new PtyHost(agyPath, agyArgs, cwd, {
       onData: (d) => this.onPtyData(d),
       onExit: (c) => this.onPtyExit(c),
     });
@@ -69,9 +70,9 @@ export class Application {
       process.exitCode = 1;
       return;
     }
-    const bin = resolveBin(this.state.settings.agyPath);
+    const bin = resolveBin(this.agyPath);
     if (!bin) {
-      cli.err(`can't find ${bold(this.state.settings.agyPath)} on your PATH.`);
+      cli.err(`can't find ${bold(this.agyPath)} on your PATH.`);
       cli.line(muted(`  install the Antigravity CLI, or point at it with ${bold("--agy-path /path/to/agy")}`));
       process.exitCode = 1;
       return;
@@ -136,11 +137,12 @@ export class Application {
   private spawnAgy(extraArgs: string[]): boolean {
     try {
       this.router.resetLine();
+      this.screen.resetChild();
       this.pty.spawn(extraArgs, this.screen.cols, this.screen.ptyRows);
       return true;
     } catch (e) {
       void this.screen.printBlock(
-        record(badc(`couldn't launch ${this.state.settings.agyPath}`), [muted(e instanceof Error ? e.message : String(e))], badc("✗"))
+        record(badc(`couldn't launch ${this.agyPath}`), [muted(e instanceof Error ? e.message : String(e))], badc("✗"))
       );
       this.phase = "ended";
       this.doneResolve();
@@ -336,7 +338,7 @@ export class Application {
       row("session", `${elapsed(Date.now() - this.startedAt)}${muted(` · ${this.switches} switch${this.switches === 1 ? "" : "es"} · agy ${this.pty.alive ? "running" : "stopped"}`)}`),
       row("resume", `agy ${resumeArgs(s, this.conversationId).join(" ")}${this.conversationId ? "" : muted("  (no conversation id seen yet)")}`),
       row("folder", `${tildify(this.cwd)}${remAcct ? muted(` · remembers ${remAcct.name} (${relTime(remembered.updatedAt)})`) : ""}`),
-      row("agy", `${s.settings.agyPath}${this.agyArgs.length ? muted(" " + this.agyArgs.join(" ")) : ""}`),
+      row("agy", `${this.agyPath}${this.agyArgs.length ? muted(" " + this.agyArgs.join(" ")) : ""}`),
       row("config", muted(tildify(stateFile()))),
     ];
   }
@@ -356,6 +358,12 @@ export class Application {
       overlay: this.overlay,
       state: this.state,
       cwd: this.cwd,
+      agyPath: this.agyPath,
+      endSession: () => {
+        process.exitCode = 1;
+        this.phase = "ended";
+        this.doneResolve();
+      },
       recentOutput: () => this.outputWindow,
       conversationId: () => this.conversationId,
       spawnAgy: (args) => this.spawnAgy(args),

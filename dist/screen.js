@@ -113,6 +113,7 @@ class Screen {
     reserved = false;
     overlayRows = 0;
     held = [];
+    pendingEscape = "";
     childSavesCursor = false;
     childCursorHidden = false;
     childRegion = null;
@@ -165,7 +166,18 @@ class Screen {
     }
     /** Output from agy. */
     child(data) {
-        void this.enqueue(() => this.emitNow(data, true));
+        // PTY reads can split an escape sequence anywhere. Keep the unfinished
+        // suffix out of both terminals so a status redraw cannot interrupt it.
+        const chunk = this.pendingEscape + data;
+        const suffix = /\x1b(?:\[[0-?]*[ -/]*)?$/.exec(chunk)?.[0] ?? "";
+        this.pendingEscape = suffix.length <= 256 ? suffix : "";
+        const complete = chunk.slice(0, chunk.length - this.pendingEscape.length);
+        if (complete)
+            void this.enqueue(() => this.emitNow(complete, true));
+    }
+    /** Never join an incomplete escape to output from the next process. */
+    resetChild() {
+        this.pendingEscape = "";
     }
     /** Our own transcript text, printed into the scroll region. */
     print(text) {
@@ -430,7 +442,7 @@ class Screen {
             this.childCursorHidden = false;
         });
     }
-    /** Hand the whole terminal to another program (e.g. agy auth login). */
+    /** Hand the whole terminal to another program (e.g. agy login). */
     suspend() {
         return this.enqueue(() => {
             this.releaseNow();
@@ -487,6 +499,8 @@ class Screen {
             this.io.write("\x1b[0m\x1b[?25h");
             this.stopListening();
             this.exitRaw();
+            if (process.stdin.isTTY)
+                process.stdin.pause();
         });
     }
     /** Last-resort synchronous cleanup (process 'exit', fatal errors). */

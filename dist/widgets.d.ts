@@ -70,6 +70,7 @@ export declare class Palette implements Widget<PaletteResult | null> {
     /** In argument mode: the command being completed and its choices. */
     private argMode;
     key(k: string): KeyResult<PaletteResult | null>;
+    private selectExact;
     private complete;
     private submit;
     render(w: number, maxRows: number): string[];

@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resumeArgs = resumeArgs;
 exports.switchFlow = switchFlow;
+exports.runLogin = runLogin;
 exports.suggestName = suggestName;
 exports.addFlow = addFlow;
 exports.writeHandoffFile = writeHandoffFile;
@@ -42,7 +43,7 @@ exports.writeHandoffFile = writeHandoffFile;
  *
  * Switch: a progress overlay ticks through quit → keyring → relaunch, then a
  * one-line record lands in the transcript and agy resumes underneath.
- * Add: agy steps aside, the real terminal goes to `agy auth login`, then we
+ * Add: agy steps aside, the real terminal goes to `agy login`, then we
  * take the screen back, ask for a name in a dialog, and resume agy.
  */
 const child_process_1 = require("child_process");
@@ -126,39 +127,26 @@ async function switchFlow(ctx, target, reason, signal) {
     }
 }
 /* ------------------------------------------------------------- add flow */
-/** Run a program on the real terminal; resolves when it exits. */
-function runInherit(bin, args) {
-    return new Promise((resolve) => {
-        let settled = false;
-        const settle = (v) => {
-            if (!settled) {
-                settled = true;
-                resolve(v);
-            }
-        };
-        // Ctrl+C belongs to the login, not to us.
-        const ignore = () => undefined;
-        process.on("SIGINT", ignore);
-        const cleanup = () => process.off("SIGINT", ignore);
-        try {
+/** Both --add and /add use the same subprocess and keyring rollback. */
+async function runLogin(bin, args) {
+    // Ctrl+C should stop the login child and still let us restore the slot.
+    const ignore = () => undefined;
+    process.on("SIGINT", ignore);
+    try {
+        return await (0, keyring_1.captureLogin)(() => new Promise((resolve, reject) => {
             const child = (0, child_process_1.spawn)(bin, args, { stdio: "inherit" });
-            child.on("error", (e) => {
-                cleanup();
-                settle({ ok: false, error: e.message });
-            });
-            child.on("exit", (code, sig) => {
-                cleanup();
+            child.once("error", reject);
+            child.once("exit", (code, sig) => {
                 if (code === 0)
-                    settle({ ok: true });
-                else
-                    settle({ ok: false, error: code === null ? `stopped by ${sig}` : `exit code ${code}` });
+                    return resolve();
+                const reason = code === null ? `stopped by ${sig}` : `exit code ${code}`;
+                reject(new Error(`agy ${args.join(" ")} failed (${reason}). Check settings.loginCommand.`));
             });
-        }
-        catch (e) {
-            cleanup();
-            settle({ ok: false, error: e instanceof Error ? e.message : String(e) });
-        }
-    });
+        }));
+    }
+    finally {
+        process.off("SIGINT", ignore);
+    }
 }
 function suggestName(email, taken) {
     let base = (email?.split("@")[0] ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -184,15 +172,8 @@ async function addFlow(ctx) {
             return;
         }
     }
-    const prevToken = await (0, keyring_1.getActiveToken)().catch(() => null);
-    let resumeOn = resumeArgs(state, ctx.conversationId());
-    let restored = false;
-    const restorePrev = async () => {
-        if (prevToken && !restored) {
-            restored = true;
-            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
-        }
-    };
+    const resumeOn = resumeArgs(state, ctx.conversationId());
+    let resume = sessionRunning;
     try {
         if (sessionRunning)
             await pty.terminate();
@@ -206,31 +187,20 @@ async function addFlow(ctx) {
             "",
         ]);
         await screen.suspend();
-        const res = await runInherit(state.settings.agyPath, cmd);
-        await screen.resume();
-        if (!res.ok) {
-            await restorePrev();
-            await screen.printBlock((0, ui_1.record)((0, style_1.badc)(`${cmdText} didn't finish`), [
-                (0, style_1.muted)(`${res.error ?? "unknown error"} · nothing was stored`),
-                (0, style_1.faint)(`wrong login command? set "loginCommand" in ~/.config/geminiswitcher/state.json`),
-            ], (0, style_1.badc)("✗")));
-            return;
+        let captured;
+        try {
+            captured = await runLogin(ctx.agyPath, cmd);
         }
-        const captured = await (0, keyring_1.getActiveToken)().catch(() => null);
-        if (!captured) {
-            await restorePrev();
-            await screen.printBlock((0, ui_1.record)((0, style_1.badc)("login finished, but no credential showed up in the keyring"), [(0, style_1.muted)("nothing was stored")], (0, style_1.badc)("✗")));
-            return;
+        finally {
+            await screen.resume();
         }
-        const dup = await (0, keyring_1.findVaultOwner)(captured, state.accounts.map((a) => a.id)).catch(() => null);
+        const dup = await (0, keyring_1.findVaultOwner)(captured, state.accounts.map((a) => a.id));
         if (dup) {
-            await restorePrev();
             const existing = state.accounts.find((a) => a.id === dup);
             await screen.printBlock((0, ui_1.record)((0, style_1.warnc)(`that google account is already here as "${existing?.name ?? dup}"`), [(0, style_1.muted)("nothing changed")], (0, style_1.warnc)("▲")));
             return;
         }
-        // Peek at the email before naming (registerAccount does the real parse).
-        const probe = await registerProbe(captured);
+        const probe = (0, accounts_1.extractEmail)(captured);
         const suggestion = suggestName(probe, state.accounts.map((a) => a.name));
         const name = await overlay.open(new widgets_1.TextInput({
             title: `${(0, style_1.gradient)("✦")} name this account`,
@@ -247,13 +217,12 @@ async function addFlow(ctx) {
         }));
         if (!name) {
             await overlay.closeNow();
-            await restorePrev();
             await screen.printBlock((0, ui_1.record)((0, style_1.muted)("adding cancelled — nothing was stored")));
             return;
         }
         const account = await (0, accounts_1.registerAccount)(state, name, captured);
         let switched = false;
-        if (state.accounts.length === 1 || !prevToken) {
+        if (state.accounts.length === 1) {
             await (0, accounts_1.activate)(state, account, ctx.cwd);
             switched = true;
         }
@@ -262,10 +231,6 @@ async function addFlow(ctx) {
             if (go) {
                 await (0, accounts_1.activate)(state, account, ctx.cwd);
                 switched = true;
-                resumeOn = resumeArgs(state, ctx.conversationId());
-            }
-            else {
-                await restorePrev();
             }
         }
         await overlay.closeNow();
@@ -278,19 +243,17 @@ async function addFlow(ctx) {
         ctx.toast(switched ? `welcome aboard, ${account.name} ✦` : `${account.name} is on the bench, ready`, "ok", 5000);
     }
     catch (e) {
+        if (e instanceof keyring_1.LoginRestoreError)
+            resume = false;
         await overlay.closeNow();
-        await restorePrev();
         await screen.printBlock((0, ui_1.record)((0, style_1.badc)("adding failed"), [(0, style_1.muted)(e instanceof Error ? e.message : String(e))], (0, style_1.badc)("✗")));
+        if (!resume && sessionRunning)
+            ctx.endSession();
     }
     finally {
-        if (sessionRunning && !pty.alive)
+        if (resume && !pty.alive)
             ctx.spawnAgy(resumeOn);
     }
-}
-async function registerProbe(token) {
-    // Reuse the account module's parser without storing anything.
-    const { extractEmail } = await Promise.resolve().then(() => __importStar(require("./accounts")));
-    return extractEmail(token);
 }
 /* --------------------------------------------------------------- handoff */
 function writeHandoffFile(ctx, from, to, reason) {

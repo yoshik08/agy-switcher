@@ -28,8 +28,7 @@ export function defaultSettings(): Settings {
   return {
     autoswitch: true,
     agyPath: process.env.GEMINISWITCHER_AGY || "agy",
-    // Correct login flow. Never "login" alone.
-    loginCommand: ["auth", "login"],
+    loginCommand: ["login"],
     resumeArgs: ["-c"],
     preferConversationId: true,
     forwardUsageToAgy: true,

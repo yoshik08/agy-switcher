@@ -17,6 +17,7 @@ export declare class Screen {
     private reserved;
     private overlayRows;
     private held;
+    private pendingEscape;
     private childSavesCursor;
     private childCursorHidden;
     private childRegion;
@@ -41,6 +42,8 @@ export declare class Screen {
     flush(): Promise<void>;
     /** Output from agy. */
     child(data: string): void;
+    /** Never join an incomplete escape to output from the next process. */
+    resetChild(): void;
     /** Our own transcript text, printed into the scroll region. */
     print(text: string): Promise<void>;
     /** Print a block on a fresh line (moves to column 0 / new line first). */
@@ -88,7 +91,7 @@ export declare class Screen {
      * starts blank at the top-left — in sync with reality.
      */
     freshScreen(): Promise<void>;
-    /** Hand the whole terminal to another program (e.g. agy auth login). */
+    /** Hand the whole terminal to another program (e.g. agy login). */
     suspend(): Promise<void>;
     /** Take the terminal back after suspend(). */
     resume(): Promise<void>;

@@ -14,7 +14,7 @@ export interface Account {
 export interface Settings {
     autoswitch: boolean;
     agyPath: string;
-    /** The command used to trigger agy's login flow. Correct value: ["auth", "login"]. */
+    /** Arguments for the agy login subprocess. */
     loginCommand: string[];
     resumeArgs: string[];
     preferConversationId: boolean;
@@ -38,6 +38,7 @@ export interface DirPref {
 }
 export interface State {
     version: 2;
+    loginCommandMigrated?: boolean;
     activeAccountId: string | null;
     autoswitch: boolean;
     accounts: Account[];

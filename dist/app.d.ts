@@ -3,6 +3,7 @@ export declare class Application {
     private state;
     private readonly agyArgs;
     private readonly cwd;
+    private readonly agyPath;
     private screen;
     private pty;
     private router;
@@ -22,7 +23,7 @@ export declare class Application {
     private done;
     private env;
     private shuttingDown;
-    constructor(state: State, agyArgs: string[], cwd: string);
+    constructor(state: State, agyArgs: string[], cwd: string, agyPath?: string);
     run(): Promise<void>;
     private spawnAgy;
     private onPtyData;

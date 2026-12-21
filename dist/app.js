@@ -19,6 +19,7 @@ class Application {
     state;
     agyArgs;
     cwd;
+    agyPath;
     screen = new screen_1.Screen();
     pty;
     router;
@@ -38,12 +39,13 @@ class Application {
     done = new Promise((r) => (this.doneResolve = r));
     env;
     shuttingDown = false;
-    constructor(state, agyArgs, cwd) {
+    constructor(state, agyArgs, cwd, agyPath = state.settings.agyPath) {
         this.state = state;
         this.agyArgs = agyArgs;
         this.cwd = cwd;
+        this.agyPath = agyPath;
         this.guard = new limits_1.SwitchGuard(state.settings.switchLoopMax, state.settings.switchLoopWindowMs);
-        this.pty = new pty_host_1.PtyHost(state.settings.agyPath, agyArgs, cwd, {
+        this.pty = new pty_host_1.PtyHost(agyPath, agyArgs, cwd, {
             onData: (d) => this.onPtyData(d),
             onExit: (c) => this.onPtyExit(c),
         });
@@ -64,9 +66,9 @@ class Application {
             process.exitCode = 1;
             return;
         }
-        const bin = (0, pty_host_1.resolveBin)(this.state.settings.agyPath);
+        const bin = (0, pty_host_1.resolveBin)(this.agyPath);
         if (!bin) {
-            ui_1.cli.err(`can't find ${(0, style_1.bold)(this.state.settings.agyPath)} on your PATH.`);
+            ui_1.cli.err(`can't find ${(0, style_1.bold)(this.agyPath)} on your PATH.`);
             ui_1.cli.line((0, style_1.muted)(`  install the Antigravity CLI, or point at it with ${(0, style_1.bold)("--agy-path /path/to/agy")}`));
             process.exitCode = 1;
             return;
@@ -127,11 +129,12 @@ class Application {
     spawnAgy(extraArgs) {
         try {
             this.router.resetLine();
+            this.screen.resetChild();
             this.pty.spawn(extraArgs, this.screen.cols, this.screen.ptyRows);
             return true;
         }
         catch (e) {
-            void this.screen.printBlock((0, ui_1.record)((0, style_1.badc)(`couldn't launch ${this.state.settings.agyPath}`), [(0, style_1.muted)(e instanceof Error ? e.message : String(e))], (0, style_1.badc)("✗")));
+            void this.screen.printBlock((0, ui_1.record)((0, style_1.badc)(`couldn't launch ${this.agyPath}`), [(0, style_1.muted)(e instanceof Error ? e.message : String(e))], (0, style_1.badc)("✗")));
             this.phase = "ended";
             this.doneResolve();
             return false;
@@ -321,7 +324,7 @@ class Application {
             row("session", `${(0, style_1.elapsed)(Date.now() - this.startedAt)}${(0, style_1.muted)(` · ${this.switches} switch${this.switches === 1 ? "" : "es"} · agy ${this.pty.alive ? "running" : "stopped"}`)}`),
             row("resume", `agy ${(0, flows_1.resumeArgs)(s, this.conversationId).join(" ")}${this.conversationId ? "" : (0, style_1.muted)("  (no conversation id seen yet)")}`),
             row("folder", `${(0, ui_1.tildify)(this.cwd)}${remAcct ? (0, style_1.muted)(` · remembers ${remAcct.name} (${(0, style_1.relTime)(remembered.updatedAt)})`) : ""}`),
-            row("agy", `${s.settings.agyPath}${this.agyArgs.length ? (0, style_1.muted)(" " + this.agyArgs.join(" ")) : ""}`),
+            row("agy", `${this.agyPath}${this.agyArgs.length ? (0, style_1.muted)(" " + this.agyArgs.join(" ")) : ""}`),
             row("config", (0, style_1.muted)((0, ui_1.tildify)((0, config_1.stateFile)()))),
         ];
     }
@@ -338,6 +341,12 @@ class Application {
             overlay: this.overlay,
             state: this.state,
             cwd: this.cwd,
+            agyPath: this.agyPath,
+            endSession: () => {
+                process.exitCode = 1;
+                this.phase = "ended";
+                this.doneResolve();
+            },
             recentOutput: () => this.outputWindow,
             conversationId: () => this.conversationId,
             spawnAgy: (args) => this.spawnAgy(args),
