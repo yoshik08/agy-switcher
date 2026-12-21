@@ -1,3 +1,5 @@
+/** Find an executable like the shell would. Null if it isn't there. */
+export declare function resolveBin(bin: string, env?: NodeJS.ProcessEnv): string | null;
 export interface PtyEvents {
     onData(data: string): void;
     onExit(code: number): void;

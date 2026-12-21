@@ -34,10 +34,47 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PtyHost = void 0;
+exports.resolveBin = resolveBin;
 /* Owns the agy child process: spawn, write, resize, graceful terminate.
  * Emits output/exit events to the application; it never interprets content.
  */
+const fs = __importStar(require("fs"));
+const path = __importStar(require("path"));
 const pty = __importStar(require("node-pty"));
+/** Find an executable like the shell would. Null if it isn't there. */
+function resolveBin(bin, env = process.env) {
+    const isWin = process.platform === "win32";
+    const exts = isWin ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").concat([""]) : [""];
+    const ok = (p) => {
+        try {
+            const st = fs.statSync(p);
+            if (!st.isFile())
+                return false;
+            if (!isWin)
+                fs.accessSync(p, fs.constants.X_OK);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    };
+    if (bin.includes("/") || (isWin && bin.includes("\\"))) {
+        for (const e of exts)
+            if (ok(bin + e))
+                return bin + e;
+        return null;
+    }
+    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+        if (!dir)
+            continue;
+        for (const e of exts) {
+            const p = path.join(dir, bin + e);
+            if (ok(p))
+                return p;
+        }
+    }
+    return null;
+}
 class PtyHost {
     bin;
     baseArgs;

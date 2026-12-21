@@ -1,17 +1,22 @@
 import { Account, State } from "./types";
-import { Terminal } from "./terminal";
+import { Screen } from "./screen";
 import { PtyHost } from "./pty_host";
-import { InputRouter } from "./input";
+import { OverlayHost } from "./overlay";
+import { ToastKind } from "./ui";
 export interface FlowContext {
-    term: Terminal;
+    screen: Screen;
     pty: PtyHost;
+    overlay: OverlayHost;
     state: State;
     cwd: string;
-    router: InputRouter;
-    refreshStatus(extra?: string): void;
     recentOutput(): string;
     conversationId(): string | null;
+    /** Spawn agy with extra args; false (and a record printed) if it failed. */
+    spawnAgy(extraArgs: string[]): boolean;
+    toast(text: string, kind?: ToastKind, ms?: number): void;
 }
+export declare function resumeArgs(state: State, conversationId: string | null): string[];
 export declare function switchFlow(ctx: FlowContext, target: Account | null, reason: string, signal?: string): Promise<boolean>;
-export declare function addFlow(ctx: FlowContext, sessionRunning: boolean): Promise<void>;
-export declare function writeHandoffFile(ctx: FlowContext, from: Account | null, to: Account, reason: string): string;
+export declare function suggestName(email: string | null, taken: string[]): string;
+export declare function addFlow(ctx: FlowContext): Promise<void>;
+export declare function writeHandoffFile(ctx: Pick<FlowContext, "cwd" | "recentOutput" | "conversationId">, from: Account | null, to: Account, reason: string): string;

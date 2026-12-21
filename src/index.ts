@@ -17,8 +17,18 @@ import { loadState, saveState } from "./store";
 import { activeAccount, registerAccount } from "./accounts";
 import { findVaultOwner, getActiveToken, setActiveToken } from "./keyring";
 import { Application } from "./app";
-import { banner, bold, cyan, dim, err, HELP_TEXT, info, ok } from "./ui";
+import { resolveBin } from "./pty_host";
+import { commandRegistry } from "./commands";
+import { suggestName } from "./flows";
+import { cli, helpLines } from "./ui";
+import { accent, bold, faint, gradient, muted, wordmark } from "./style";
 import * as readline from "readline";
+
+const info = cli.info;
+const ok = cli.ok;
+const err = cli.err;
+const cyan = accent;
+const dim = muted;
 
 interface CliOpts {
   help: boolean;
@@ -62,8 +72,8 @@ function parseArgs(argv: string[]): CliOpts {
 function printUsage(): void {
   process.stdout.write(
     [
-      bold(`geminiswitcher v${VERSION}`),
-      dim("claude-code-style home for the antigravity cli"),
+      `${wordmark()} ${faint("v" + VERSION)}`,
+      dim("one terminal · many google accounts · zero logouts"),
       "",
       `Usage: ${cyan("geminiswitcher")} [options] [-- agy-args...]`,
       "",
@@ -75,7 +85,7 @@ function printUsage(): void {
       "",
       "All other arguments are forwarded to agy on every launch.",
       "",
-      "Inside: press / or ctrl+g for the command palette.",
+      `Inside: press ${cyan("/")} on an empty prompt or ${cyan("ctrl+g")} anywhere for commands.`,
       "",
     ].join("\n")
   );
@@ -88,6 +98,11 @@ async function headlessAdd(): Promise<boolean> {
   const prevToken = await getActiveToken().catch(() => null);
   const cmd = state.settings.loginCommand;
 
+  if (!resolveBin(state.settings.agyPath)) {
+    err(`can't find ${bold(state.settings.agyPath)} on your PATH.`);
+    cli.line(muted(`  install the Antigravity CLI, or point at it with ${bold("--agy-path /path/to/agy")}`));
+    return false;
+  }
   info(`Running ${cyan(`agy ${cmd.join(" ")}`)} — complete the Google login in your browser…`);
   const { spawnSync } = await import("child_process");
   const res = spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
@@ -115,14 +130,23 @@ async function headlessAdd(): Promise<boolean> {
     if (prevToken) await setActiveToken(prevToken).catch(() => undefined);
     return false;
   }
-  const name = await new Promise<string>((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(`${cyan("Name this account")} (e.g. personal, work): `, (ans) => {
-      rl.close();
-      resolve(ans);
+  const { extractEmail } = await import("./accounts");
+  const suggestion = suggestName(extractEmail(captured), state.accounts.map((a) => a.name));
+  const taken = (n: string) => state.accounts.some((a) => a.name.toLowerCase() === n.toLowerCase());
+  let name = "";
+  for (;;) {
+    name = await new Promise<string>((resolve) => {
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      rl.question(`${gradient("❯")} name this account ${faint(`[${suggestion}]`)}: `, (ans) => {
+        rl.close();
+        resolve(ans.trim() || suggestion);
+      });
     });
-  });
-  const account = await registerAccount(state, name || "account", captured);
+    if (/\s/.test(name)) err("no spaces, please — they make /switch <name> awkward.");
+    else if (taken(name)) err(`"${name}" is taken.`);
+    else break;
+  }
+  const account = await registerAccount(state, name, captured);
   ok(`Stored "${account.name}"${account.email ? ` <${account.email}>` : ""} in the OS keyring.`);
   if (!state.activeAccountId) {
     state.activeAccountId = account.id;
@@ -135,12 +159,18 @@ async function headlessAdd(): Promise<boolean> {
   return true;
 }
 
+// `geminiswitcher --help | head` shouldn't end in a stack trace.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+  if (e.code === "EPIPE") process.exit(0);
+});
+
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
 
   if (opts.help) {
     printUsage();
-    process.stdout.write(HELP_TEXT + "\n");
+    for (const l of helpLines(commandRegistry({ state: loadState() }))) process.stdout.write(l + "\n");
+    process.stdout.write("\n");
     return;
   }
   if (opts.version) {
@@ -159,9 +189,12 @@ async function main(): Promise<void> {
   }
 
   if (state.accounts.length === 0) {
-    banner(VERSION);
-    info("No accounts yet — let's connect your first Google account.");
-    info(dim(`This runs ${cyan("agy auth login")} and stores the result securely.`));
+    cli.line();
+    cli.line(`  ${wordmark()} ${faint("v" + VERSION)}`);
+    cli.line(`  ${muted("one terminal · many google accounts · zero logouts")}`);
+    cli.line();
+    info("no accounts yet — let's connect your first Google account.");
+    info(dim(`this runs ${cyan("agy " + state.settings.loginCommand.join(" "))} and keeps the token in your OS keyring.`));
     const okAdded = await headlessAdd();
     if (!okAdded || loadState().accounts.length === 0) {
       err("No accounts configured. Run with --add to try again.");
@@ -186,7 +219,7 @@ async function main(): Promise<void> {
 main().catch((e) => {
   try {
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
-    process.stdout.write("\x1b[r");
+    process.stdout.write("\x1b[r\x1b[0m\x1b[?25h");
   } catch {
     /* ignore */
   }

@@ -52,8 +52,17 @@ const store_1 = require("./store");
 const accounts_1 = require("./accounts");
 const keyring_1 = require("./keyring");
 const app_1 = require("./app");
+const pty_host_1 = require("./pty_host");
+const commands_1 = require("./commands");
+const flows_1 = require("./flows");
 const ui_1 = require("./ui");
+const style_1 = require("./style");
 const readline = __importStar(require("readline"));
+const info = ui_1.cli.info;
+const ok = ui_1.cli.ok;
+const err = ui_1.cli.err;
+const cyan = style_1.accent;
+const dim = style_1.muted;
 function parseArgs(argv) {
     const opts = { help: false, version: false, addOnly: false, agyPath: null, agyArgs: [] };
     let i = 0;
@@ -91,10 +100,10 @@ function parseArgs(argv) {
 }
 function printUsage() {
     process.stdout.write([
-        (0, ui_1.bold)(`geminiswitcher v${config_1.VERSION}`),
-        (0, ui_1.dim)("claude-code-style home for the antigravity cli"),
+        `${(0, style_1.wordmark)()} ${(0, style_1.faint)("v" + config_1.VERSION)}`,
+        dim("one terminal · many google accounts · zero logouts"),
         "",
-        `Usage: ${(0, ui_1.cyan)("geminiswitcher")} [options] [-- agy-args...]`,
+        `Usage: ${cyan("geminiswitcher")} [options] [-- agy-args...]`,
         "",
         "Options:",
         "  --help, -h       Show this help",
@@ -104,7 +113,7 @@ function printUsage() {
         "",
         "All other arguments are forwarded to agy on every launch.",
         "",
-        "Inside: press / or ctrl+g for the command palette.",
+        `Inside: press ${cyan("/")} on an empty prompt or ${cyan("ctrl+g")} anywhere for commands.`,
         "",
     ].join("\n"));
 }
@@ -114,22 +123,27 @@ async function headlessAdd() {
     const state = ls();
     const prevToken = await (0, keyring_1.getActiveToken)().catch(() => null);
     const cmd = state.settings.loginCommand;
-    (0, ui_1.info)(`Running ${(0, ui_1.cyan)(`agy ${cmd.join(" ")}`)} — complete the Google login in your browser…`);
+    if (!(0, pty_host_1.resolveBin)(state.settings.agyPath)) {
+        err(`can't find ${(0, style_1.bold)(state.settings.agyPath)} on your PATH.`);
+        ui_1.cli.line((0, style_1.muted)(`  install the Antigravity CLI, or point at it with ${(0, style_1.bold)("--agy-path /path/to/agy")}`));
+        return false;
+    }
+    info(`Running ${cyan(`agy ${cmd.join(" ")}`)} — complete the Google login in your browser…`);
     const { spawnSync } = await Promise.resolve().then(() => __importStar(require("child_process")));
     const res = spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
     if (res.error) {
-        (0, ui_1.err)(`Could not run agy ${cmd.join(" ")}: ${res.error.message}`);
+        err(`Could not run agy ${cmd.join(" ")}: ${res.error.message}`);
         return false;
     }
     if (res.status !== 0) {
-        (0, ui_1.err)(`agy ${cmd.join(" ")} ${res.status === null ? `was stopped (${res.signal})` : `exited with code ${res.status}`}. Nothing was stored.`);
+        err(`agy ${cmd.join(" ")} ${res.status === null ? `was stopped (${res.signal})` : `exited with code ${res.status}`}. Nothing was stored.`);
         if (prevToken)
             await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
         return false;
     }
     const captured = await (0, keyring_1.getActiveToken)().catch(() => null);
     if (!captured) {
-        (0, ui_1.err)("Login finished but no credential landed in the keyring. Nothing was stored.");
+        err("Login finished but no credential landed in the keyring. Nothing was stored.");
         if (prevToken)
             await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
         return false;
@@ -137,36 +151,55 @@ async function headlessAdd() {
     const dup = await (0, keyring_1.findVaultOwner)(captured, state.accounts.map((a) => a.id)).catch(() => null);
     if (dup) {
         const existing = state.accounts.find((a) => a.id === dup);
-        (0, ui_1.err)(`That Google account is already added as "${existing?.name ?? dup}".`);
+        err(`That Google account is already added as "${existing?.name ?? dup}".`);
         if (prevToken)
             await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
         return false;
     }
-    const name = await new Promise((resolve) => {
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        rl.question(`${(0, ui_1.cyan)("Name this account")} (e.g. personal, work): `, (ans) => {
-            rl.close();
-            resolve(ans);
+    const { extractEmail } = await Promise.resolve().then(() => __importStar(require("./accounts")));
+    const suggestion = (0, flows_1.suggestName)(extractEmail(captured), state.accounts.map((a) => a.name));
+    const taken = (n) => state.accounts.some((a) => a.name.toLowerCase() === n.toLowerCase());
+    let name = "";
+    for (;;) {
+        name = await new Promise((resolve) => {
+            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+            rl.question(`${(0, style_1.gradient)("❯")} name this account ${(0, style_1.faint)(`[${suggestion}]`)}: `, (ans) => {
+                rl.close();
+                resolve(ans.trim() || suggestion);
+            });
         });
-    });
-    const account = await (0, accounts_1.registerAccount)(state, name || "account", captured);
-    (0, ui_1.ok)(`Stored "${account.name}"${account.email ? ` <${account.email}>` : ""} in the OS keyring.`);
+        if (/\s/.test(name))
+            err("no spaces, please — they make /switch <name> awkward.");
+        else if (taken(name))
+            err(`"${name}" is taken.`);
+        else
+            break;
+    }
+    const account = await (0, accounts_1.registerAccount)(state, name, captured);
+    ok(`Stored "${account.name}"${account.email ? ` <${account.email}>` : ""} in the OS keyring.`);
     if (!state.activeAccountId) {
         state.activeAccountId = account.id;
         account.lastUsed = new Date().toISOString();
         ss(state);
-        (0, ui_1.ok)(`"${account.name}" is now the active account.`);
+        ok(`"${account.name}" is now the active account.`);
     }
     else if (prevToken) {
         await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
     }
     return true;
 }
+// `geminiswitcher --help | head` shouldn't end in a stack trace.
+process.stdout.on("error", (e) => {
+    if (e.code === "EPIPE")
+        process.exit(0);
+});
 async function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
         printUsage();
-        process.stdout.write(ui_1.HELP_TEXT + "\n");
+        for (const l of (0, ui_1.helpLines)((0, commands_1.commandRegistry)({ state: (0, store_1.loadState)() })))
+            process.stdout.write(l + "\n");
+        process.stdout.write("\n");
         return;
     }
     if (opts.version) {
@@ -183,12 +216,15 @@ async function main() {
         return;
     }
     if (state.accounts.length === 0) {
-        (0, ui_1.banner)(config_1.VERSION);
-        (0, ui_1.info)("No accounts yet — let's connect your first Google account.");
-        (0, ui_1.info)((0, ui_1.dim)(`This runs ${(0, ui_1.cyan)("agy auth login")} and stores the result securely.`));
+        ui_1.cli.line();
+        ui_1.cli.line(`  ${(0, style_1.wordmark)()} ${(0, style_1.faint)("v" + config_1.VERSION)}`);
+        ui_1.cli.line(`  ${(0, style_1.muted)("one terminal · many google accounts · zero logouts")}`);
+        ui_1.cli.line();
+        info("no accounts yet — let's connect your first Google account.");
+        info(dim(`this runs ${cyan("agy " + state.settings.loginCommand.join(" "))} and keeps the token in your OS keyring.`));
         const okAdded = await headlessAdd();
         if (!okAdded || (0, store_1.loadState)().accounts.length === 0) {
-            (0, ui_1.err)("No accounts configured. Run with --add to try again.");
+            err("No accounts configured. Run with --add to try again.");
             process.exitCode = 1;
             return;
         }
@@ -198,7 +234,7 @@ async function main() {
         fresh.settings.agyPath = opts.agyPath;
     const acct = (0, accounts_1.activeAccount)(fresh);
     if (!acct) {
-        (0, ui_1.err)("No active account is set. This is a bug — please report it.");
+        err("No active account is set. This is a bug — please report it.");
         process.exitCode = 1;
         return;
     }
@@ -209,7 +245,7 @@ main().catch((e) => {
     try {
         if (process.stdin.isTTY)
             process.stdin.setRawMode(false);
-        process.stdout.write("\x1b[r");
+        process.stdout.write("\x1b[r\x1b[0m\x1b[?25h");
     }
     catch {
         /* ignore */

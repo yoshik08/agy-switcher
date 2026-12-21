@@ -11,7 +11,6 @@ import {
   setActiveToken,
   setVaultToken,
 } from "./keyring";
-import { err, ok } from "./ui";
 
 export function slugify(name: string): string {
   const s = name
@@ -75,6 +74,9 @@ export async function removeAccount(state: State, account: Account): Promise<voi
   }
   await deleteVaultToken(account.id);
   state.accounts = state.accounts.filter((a) => a.id !== account.id);
+  for (const [dir, pref] of Object.entries(state.dirPrefs)) {
+    if (pref.accountId === account.id) delete state.dirPrefs[dir];
+  }
   saveState(state);
 }
 
@@ -121,22 +123,20 @@ export function dirAccount(state: State, dir: string): Account | null {
 }
 
 /** Ensure the active slot holds the active account's token (repairs drift). */
-export async function ensureActiveSlot(state: State): Promise<void> {
+export async function ensureActiveSlot(state: State): Promise<"ok" | "refreshed" | "missing" | "none"> {
   const acct = activeAccount(state);
-  if (!acct) return;
+  if (!acct) return "none";
   const vault = await getVaultToken(acct.id);
-  if (!vault) {
-    err(`Stored credential for "${acct.name}" is missing from the keyring vault.`);
-    return;
-  }
+  if (!vault) return "missing";
   const slot = await getActiveToken();
   if (slot !== vault) {
     await setActiveToken(vault);
-    ok(`Keyring slot refreshed for "${acct.name}".`);
+    return "refreshed";
   }
+  return "ok";
 }
 
-function extractEmail(token: string): string | null {
+export function extractEmail(token: string): string | null {
   const t = token.trim();
   if (t.startsWith("{")) {
     try {

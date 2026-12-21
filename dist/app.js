@@ -2,35 +2,42 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Application = void 0;
 const config_1 = require("./config");
-const terminal_1 = require("./terminal");
+const screen_1 = require("./screen");
 const pty_host_1 = require("./pty_host");
 const input_1 = require("./input");
-const palette_1 = require("./palette");
+const overlay_1 = require("./overlay");
 const limits_1 = require("./limits");
 const accounts_1 = require("./accounts");
 const store_1 = require("./store");
 const commands_1 = require("./commands");
 const flows_1 = require("./flows");
+const widgets_1 = require("./widgets");
+const style_1 = require("./style");
 const ui_1 = require("./ui");
 const OUTPUT_WINDOW = 16_000;
 class Application {
     state;
     agyArgs;
     cwd;
-    term = new terminal_1.Terminal();
+    screen = new screen_1.Screen();
     pty;
     router;
-    palette;
+    overlay;
     detector = new limits_1.LimitDetector();
     guard;
     phase = "starting";
+    flowRunning = false;
     outputWindow = "";
     lastHardLimitAt = 0;
-    softNotice = null;
-    softTimer = null;
+    conversationId = null;
+    toastState = null;
+    toastTimer = null;
+    startedAt = Date.now();
+    switches = 0;
     doneResolve;
     done = new Promise((r) => (this.doneResolve = r));
-    cmdEnv;
+    env;
+    shuttingDown = false;
     constructor(state, agyArgs, cwd) {
         this.state = state;
         this.agyArgs = agyArgs;
@@ -38,52 +45,33 @@ class Application {
         this.guard = new limits_1.SwitchGuard(state.settings.switchLoopMax, state.settings.switchLoopWindowMs);
         this.pty = new pty_host_1.PtyHost(state.settings.agyPath, agyArgs, cwd, {
             onData: (d) => this.onPtyData(d),
-            onExit: (c) => void this.onPtyExit(c),
+            onExit: (c) => this.onPtyExit(c),
         });
         this.router = new input_1.InputRouter({
             onAgyKey: (ch) => this.pty.write(ch),
-            onPaletteOpen: (prefill) => this.openPalette(prefill),
-            onPaletteKey: (ch) => this.onPaletteKey(ch),
-            onBlockingKey: () => true,
+            onPaletteOpen: (prefill) => void this.openPalette(prefill),
+            onOverlayKey: (ch) => this.overlay.key(ch),
             onLineSubmit: (line) => this.detector.noteUserInput(line),
             onLineChange: (line) => this.detector.notePendingInput(line),
         });
-        this.palette = new palette_1.Palette(this.term, []);
-        this.cmdEnv = {
-            state,
-            switchTo: (a, reason) => this.manualSwitch(a, reason),
-            addAccount: () => this.addAccount(),
-            setAutoswitch: (on) => this.setAutoswitch(on),
-            writeHandoff: (reason) => this.manualHandoff(reason),
-            forwardToAgy: (text) => {
-                this.pty.write(text);
-                this.router.noteExternalSubmit();
-            },
-            accountNames: (partial) => state.accounts
-                .map((a) => a.name)
-                .filter((n) => n.toLowerCase().startsWith(partial)),
-        };
-        // Registry needs env for completion; rebuild once accounts are known.
-        this.palette = new palette_1.Palette(this.term, (0, commands_1.commandRegistry)(this.cmdEnv));
+        this.overlay = new overlay_1.OverlayHost(this.screen, this.router);
+        this.env = this.makeEnv();
     }
     /* ------------------------------------------------------------ startup */
     async run() {
-        if (!this.term.isTTY) {
-            (0, ui_1.err)("geminiswitcher needs an interactive terminal.");
+        if (!this.screen.isTTY) {
+            ui_1.cli.err("geminiswitcher needs an interactive terminal (stdin and stdout must be a TTY).");
             process.exitCode = 1;
             return;
         }
-        this.term.enterRaw();
-        this.router.attach();
-        this.term.onResize(() => {
-            this.pty.resize(this.term.cols, this.term.ptyRows);
-            this.refreshStatus();
-        });
-        this.term.onSigterm(() => {
-            this.term.restore();
-            process.exit(143);
-        });
-        // Resolve which account to start on: directory memory wins.
+        const bin = (0, pty_host_1.resolveBin)(this.state.settings.agyPath);
+        if (!bin) {
+            ui_1.cli.err(`can't find ${(0, style_1.bold)(this.state.settings.agyPath)} on your PATH.`);
+            ui_1.cli.line((0, style_1.muted)(`  install the Antigravity CLI, or point at it with ${(0, style_1.bold)("--agy-path /path/to/agy")}`));
+            process.exitCode = 1;
+            return;
+        }
+        // Directory memory wins.
         const remembered = (0, accounts_1.dirAccount)(this.state, this.cwd);
         if (remembered && remembered.id !== this.state.activeAccountId) {
             this.state.activeAccountId = remembered.id;
@@ -91,57 +79,71 @@ class Application {
         }
         const acct = (0, accounts_1.activeAccount)(this.state);
         if (!acct) {
-            // Shouldn't happen (index handles first-run), but be safe.
-            (0, ui_1.err)("No active account. Run with --add to connect one.");
-            await this.shutdown();
+            ui_1.cli.err("no active account. run geminiswitcher --add to connect one.");
+            process.exitCode = 1;
             return;
         }
+        let slot;
         try {
-            await (0, accounts_1.ensureActiveSlot)(this.state);
+            slot = await (0, accounts_1.ensureActiveSlot)(this.state);
         }
         catch (e) {
-            (0, ui_1.err)(e instanceof Error ? e.message : String(e));
-            await this.shutdown();
+            ui_1.cli.err(e instanceof Error ? e.message : String(e));
+            process.exitCode = 1;
             return;
         }
-        this.printStartup(acct, !!remembered);
+        process.on("exit", () => this.screen.emergencyRestore());
+        for (const sig of ["SIGTERM", "SIGHUP"]) {
+            process.on(sig, () => void this.shutdown(sig === "SIGTERM" ? 143 : 129));
+        }
+        this.screen.enterRaw();
+        this.screen.listen(this.router.feed);
+        this.screen.onResize(() => {
+            this.pty.resize(this.screen.cols, this.screen.ptyRows);
+            this.overlay.redraw();
+            this.refreshStatus();
+        });
+        await this.screen.freshScreen();
+        await this.screen.printBlock((0, ui_1.welcomeCard)({
+            version: config_1.VERSION,
+            cwd: this.cwd,
+            account: acct,
+            remembered: !!remembered,
+            autoswitch: this.state.settings.autoswitch,
+            accounts: this.state.accounts.length,
+            cols: this.screen.cols,
+        }));
+        await this.screen.reserveStatus();
         this.phase = "ready";
-        this.term.reserveStatus();
         this.refreshStatus();
+        if (slot === "missing")
+            this.toast(`${acct.name}'s token is missing from the keyring vault — /remove and /add it again`, "bad", 15000);
+        else if (slot === "refreshed")
+            this.toast(`keyring slot re-synced to ${acct.name}`, "info");
         this.spawnAgy([]);
         await this.done;
         await this.shutdown();
-        (0, ui_1.ok)("Bye.");
-    }
-    printStartup(acct, remembered) {
-        (0, ui_1.banner)(config_1.VERSION);
-        const t = this.term;
-        t.writeln(`  ${(0, ui_1.dim)("directory")}   ${this.cwd}`);
-        t.writeln(`  ${(0, ui_1.dim)("account")}     ${(0, ui_1.accountLabel)(acct)}${remembered ? (0, ui_1.dim)("  (remembered here)") : ""}`);
-        t.writeln(`  ${(0, ui_1.dim)("autoswitch")}  ${this.state.settings.autoswitch ? (0, ui_1.bold)("on") : (0, ui_1.dim)("off")}`);
-        t.writeln("");
-        t.writeln(`  ${(0, ui_1.dim)("press")} ${(0, ui_1.cyan)("/")} ${(0, ui_1.dim)("or")} ${(0, ui_1.cyan)("ctrl+g")} ${(0, ui_1.dim)("for commands · launching agy…")}`);
-        t.writeln("");
     }
     spawnAgy(extraArgs) {
         try {
-            this.pty.spawn(extraArgs, this.term.cols, this.term.ptyRows);
+            this.router.resetLine();
+            this.pty.spawn(extraArgs, this.screen.cols, this.screen.ptyRows);
+            return true;
         }
         catch (e) {
-            (0, ui_1.err)(`Could not launch "${this.state.settings.agyPath}": ${e instanceof Error ? e.message : String(e)}. ` +
-                `Is agy installed and on your PATH? Override with --agy-path.`);
+            void this.screen.printBlock((0, ui_1.record)((0, style_1.badc)(`couldn't launch ${this.state.settings.agyPath}`), [(0, style_1.muted)(e instanceof Error ? e.message : String(e))], (0, style_1.badc)("✗")));
             this.phase = "ended";
             this.doneResolve();
+            return false;
         }
     }
     /* ------------------------------------------------------- PTY handling */
     onPtyData(data) {
-        this.term.write(data);
+        this.screen.child(data);
         this.outputWindow = (this.outputWindow + data).slice(-OUTPUT_WINDOW);
         const cid = (0, limits_1.extractConversationId)(data);
         if (cid)
             this.conversationId = cid;
-        // Quota learning for /accounts and /usage.
         this.learnQuota(data);
         const ev = this.detector.scan(data);
         if (ev)
@@ -152,8 +154,7 @@ class Application {
         if (!acct)
             return;
         const planM = data.match(/google\s*ai\s*(pro|plus|ultra)/i) || data.match(/\bAI\s*(Pro|Plus|Ultra)\b/);
-        const qM = data.match(/(\d{1,3})\s*%\s*(remaining|left|available)/i) ||
-            data.match(/(remaining|left)[^\n]{0,50}?(\d{1,3})\s*%/i);
+        const qM = data.match(/(\d{1,3})\s*%\s*(remaining|left|available)/i) || data.match(/(remaining|left)[^\n]{0,50}?(\d{1,3})\s*%/i);
         let touched = false;
         if (planM) {
             const plan = `AI ${planM[1][0].toUpperCase()}${planM[1].slice(1).toLowerCase()}`;
@@ -177,123 +178,127 @@ class Application {
             this.refreshStatus();
         }
     }
-    async onPtyExit(code) {
-        if (this.pty.expectedExit || this.phase === "switching" || this.phase === "adding") {
-            return; // we initiated this; a relaunch is coming (or already happened)
-        }
-        if (this.phase === "ended")
+    onPtyExit(code) {
+        if (this.pty.expectedExit || this.flowRunning || this.phase === "ended")
             return;
         this.phase = "ended";
-        this.term.writeln("");
-        (0, ui_1.info)(`agy exited (code ${code}). Run ${(0, ui_1.cyan)("geminiswitcher")} to start again.`);
+        void this.screen.printBlock(["", ...(0, ui_1.record)((0, style_1.muted)(`agy exited${code ? ` (code ${code})` : ""}`))]);
         this.doneResolve();
     }
     /* --------------------------------------------------- limit handling */
     async onLimitEvent(ev) {
-        if (this.phase !== "ready")
+        if (this.phase !== "ready" || this.flowRunning)
             return;
         const acct = (0, accounts_1.activeAccount)(this.state);
-        const who = acct ? `"${acct.name}"` : "the current account";
+        const who = acct?.name ?? "this account";
         if (ev.kind === "soft") {
-            this.softNotice = ev.signal;
-            this.refreshStatus();
-            (0, ui_1.info)((0, ui_1.dim)(`Heads up: ${who} — ${ev.signal}. Autoswitch will fire on a hard limit.`));
-            if (this.softTimer)
-                clearTimeout(this.softTimer);
-            this.softTimer = setTimeout(() => {
-                this.softTimer = null;
-                this.softNotice = null;
-                this.refreshStatus();
-            }, 30_000);
-            this.softTimer.unref?.();
+            this.toast(`heads up: ${who} — ${ev.signal}`, "warn", 30_000);
             return;
         }
-        // Hard limit.
         const now = Date.now();
         if (now - this.lastHardLimitAt < this.state.settings.limitCooldownMs)
             return;
         this.lastHardLimitAt = now;
         if (!this.state.settings.autoswitch) {
-            (0, ui_1.warn)(`Hard limit on ${who} (${ev.signal}) — autoswitch is ${(0, ui_1.yellow)("off")}. ` +
-                `Staying put. ${(0, ui_1.cyan)("/switch <name>")} to move manually.`);
+            this.toast(`limit on ${who} (${ev.signal}) · autoswitch is off · /switch to hop`, "warn", 30_000);
             return;
         }
         if (this.guard.tripped()) {
             this.setAutoswitch(false);
-            (0, ui_1.err)(`Limit storm: ${this.guard.count()} automatic switches recently. ` +
-                `Paused autoswitch to protect your accounts — ${(0, ui_1.cyan)("/autoswitch-on")} to resume, ` +
-                `or ${(0, ui_1.cyan)("/switch <name>")} to move manually.`);
+            this.toast(`limit storm: ${this.guard.count()} hops in a row — autoswitch paused, /autoswitch on to resume`, "bad", 60_000);
             return;
         }
-        this.phase = "switching";
-        this.refreshStatus("switching…");
-        const ctx = this.flowContext();
-        const switched = await (0, flows_1.switchFlow)(ctx, null, `limit on ${who}`, ev.signal);
-        // Only real switches count towards the storm guard; "no other account"
-        // must not later masquerade as a limit storm.
-        if (switched)
+        this.overlay.cancel();
+        const switched = await this.runFlow(() => (0, flows_1.switchFlow)(this.flowContext(), null, `limit on ${who}`, ev.signal));
+        if (switched) {
             this.guard.record();
-        // Fresh output window so the old error can't retrigger.
-        this.outputWindow = "";
-        this.phase = "ready";
-        this.refreshStatus();
-        if (!switched) {
-            (0, ui_1.warn)("Stayed on the current account.");
+            this.switches++;
         }
     }
     /* ------------------------------------------------------------ palette */
-    openPalette(prefill) {
-        if (this.phase !== "ready" || this.palette.isOpen)
+    async openPalette(prefill) {
+        if (this.phase !== "ready" || this.flowRunning || this.overlay.isOpen)
             return;
-        this.router.setMode("palette");
-        // Rebuild registry so account completion is current.
-        this.palette = new palette_1.Palette(this.term, (0, commands_1.commandRegistry)(this.cmdEnv));
-        this.palette.open(prefill);
-    }
-    async onPaletteKey(ch) {
-        const outcome = this.palette.handleKey(ch);
-        if (outcome === "done" && this.palette.result) {
-            const { cmd, args } = this.palette.result;
-            this.router.setMode("agy");
-            this.term.write("\n");
-            try {
-                await (0, commands_1.runCommand)(cmd, args, this.cmdEnv);
-            }
-            catch (e) {
-                (0, ui_1.err)(e instanceof Error ? e.message : String(e));
-            }
-            this.refreshStatus();
+        const res = await this.overlay.open(new widgets_1.Palette((0, commands_1.commandRegistry)(this.env), prefill));
+        if (!res)
+            return;
+        try {
+            await (0, commands_1.runCommand)(res.cmd, res.args, this.env);
         }
-        else if (outcome === "cancelled") {
-            this.router.setMode("agy");
-            this.refreshStatus();
+        catch (e) {
+            this.toast(e instanceof Error ? e.message : String(e), "bad", 8000);
         }
-        // "open" → keep going
+        this.refreshStatus();
     }
     /* ------------------------------------------------------------ commands */
-    async manualSwitch(account, reason) {
-        if (this.phase !== "ready") {
-            (0, ui_1.warn)("A flow is already running — hold on.");
-            return;
+    async runFlow(fn) {
+        if (this.flowRunning) {
+            this.toast("hold on — already juggling something", "warn");
+            return false;
         }
-        this.phase = "switching";
-        this.refreshStatus("switching…");
-        await (0, flows_1.switchFlow)(this.flowContext(), account, reason);
-        this.outputWindow = "";
-        this.phase = "ready";
-        this.refreshStatus();
+        this.flowRunning = true;
+        this.clearToast();
+        try {
+            return await fn();
+        }
+        finally {
+            this.flowRunning = false;
+            this.outputWindow = "";
+            this.refreshStatus();
+        }
     }
-    async addAccount() {
-        if (this.phase !== "ready") {
-            (0, ui_1.warn)("A flow is already running — hold on.");
-            return;
-        }
-        this.phase = "adding";
-        this.refreshStatus("adding account…");
-        await (0, flows_1.addFlow)(this.flowContext(), this.pty.alive);
-        this.outputWindow = "";
-        this.phase = "ready";
-        this.refreshStatus();
+    makeEnv() {
+        const ov = this.overlay;
+        const ui = {
+            pick: (o) => ov.open(new widgets_1.Picker(o)),
+            confirm: async (title, message, yes, no) => (await ov.open((0, widgets_1.confirm)(title, message, yes, no))) === true,
+            prompt: (o) => ov.open(new widgets_1.TextInput(o)),
+            card: (title, lines) => ov.open(new widgets_1.Card(title, lines)),
+            toggles: (title, items) => ov.open(new widgets_1.ToggleList(title, items)),
+            toast: (t, k, ms) => this.toast(t, k, ms),
+            get width() {
+                return ov.width - 4;
+            },
+        };
+        return {
+            state: this.state,
+            ui,
+            switchTo: async (a, reason) => {
+                const ok = await this.runFlow(() => (0, flows_1.switchFlow)(this.flowContext(), a, reason));
+                if (ok)
+                    this.switches++;
+            },
+            addAccount: async () => {
+                await this.runFlow(() => (0, flows_1.addFlow)(this.flowContext()));
+            },
+            removeAccount: (a) => (0, accounts_1.removeAccount)(this.state, a),
+            setAutoswitch: (on) => this.setAutoswitch(on),
+            writeHandoff: (reason) => {
+                const acct = (0, accounts_1.activeAccount)(this.state);
+                if (!acct)
+                    return null;
+                try {
+                    return (0, flows_1.writeHandoffFile)(this.flowContext(), acct, acct, reason);
+                }
+                catch (e) {
+                    this.toast(`couldn't write handoff.md: ${e instanceof Error ? e.message : String(e)}`, "bad", 8000);
+                    return null;
+                }
+            },
+            forwardToAgy: (text) => {
+                if (!this.pty.alive || !this.router.lineEmpty)
+                    return false;
+                this.pty.write(text);
+                this.router.noteExternalSubmit();
+                return true;
+            },
+            save: () => {
+                (0, store_1.saveState)(this.state);
+                this.refreshStatus();
+            },
+            sessionLines: () => this.sessionLines(),
+            quit: () => this.quit(),
+        };
     }
     setAutoswitch(on) {
         this.state.settings.autoswitch = on;
@@ -302,45 +307,93 @@ class Application {
             this.guard.reset();
         this.refreshStatus();
     }
-    manualHandoff(reason) {
-        const acct = (0, accounts_1.activeAccount)(this.state);
-        if (!acct) {
-            (0, ui_1.err)("No active account — nothing to snapshot.");
-            return;
-        }
-        (0, flows_1.writeHandoffFile)(this.flowContext(), acct, acct, reason);
+    sessionLines() {
+        const s = this.state;
+        const a = (0, accounts_1.activeAccount)(s);
+        const row = (k, v) => `${(0, style_1.faint)((0, style_1.fit)(k, 12))}${v}`;
+        const remembered = s.dirPrefs[this.cwd];
+        const remAcct = remembered && s.accounts.find((x) => x.id === remembered.accountId);
+        return [
+            row("account", a ? (0, ui_1.accountLabel)(a) : (0, style_1.muted)("none")),
+            row("quota", a ? (0, ui_1.quotaCell)(a) : (0, style_1.muted)("—")),
+            row("autoswitch", (s.settings.autoswitch ? (0, style_1.good)("on") : (0, style_1.warnc)("off")) +
+                (0, style_1.muted)(` · storm guard ${this.guard.count()}/${s.settings.switchLoopMax} hops per ${Math.round(s.settings.switchLoopWindowMs / 60000)}m`)),
+            row("session", `${(0, style_1.elapsed)(Date.now() - this.startedAt)}${(0, style_1.muted)(` · ${this.switches} switch${this.switches === 1 ? "" : "es"} · agy ${this.pty.alive ? "running" : "stopped"}`)}`),
+            row("resume", `agy ${(0, flows_1.resumeArgs)(s, this.conversationId).join(" ")}${this.conversationId ? "" : (0, style_1.muted)("  (no conversation id seen yet)")}`),
+            row("folder", `${(0, ui_1.tildify)(this.cwd)}${remAcct ? (0, style_1.muted)(` · remembers ${remAcct.name} (${(0, style_1.relTime)(remembered.updatedAt)})`) : ""}`),
+            row("agy", `${s.settings.agyPath}${this.agyArgs.length ? (0, style_1.muted)(" " + this.agyArgs.join(" ")) : ""}`),
+            row("config", (0, style_1.muted)((0, ui_1.tildify)((0, config_1.stateFile)()))),
+        ];
+    }
+    async quit() {
+        this.phase = "ended";
+        await this.pty.terminate();
+        this.doneResolve();
     }
     /* -------------------------------------------------------------- misc */
     flowContext() {
         return {
-            term: this.term,
+            screen: this.screen,
             pty: this.pty,
+            overlay: this.overlay,
             state: this.state,
             cwd: this.cwd,
-            router: this.router,
-            refreshStatus: (extra) => this.refreshStatus(extra),
             recentOutput: () => this.outputWindow,
             conversationId: () => this.conversationId,
+            spawnAgy: (args) => this.spawnAgy(args),
+            toast: (t, k, ms) => this.toast(t, k, ms),
         };
     }
-    conversationId = null;
-    refreshStatus(extra) {
-        if (this.phase === "ended")
+    toast(text, kind = "info", ms = 4000) {
+        this.toastState = { kind, text };
+        if (this.toastTimer)
+            clearTimeout(this.toastTimer);
+        this.toastTimer = setTimeout(() => {
+            this.toastTimer = null;
+            this.toastState = null;
+            this.refreshStatus();
+        }, ms);
+        this.toastTimer.unref?.();
+        this.refreshStatus();
+    }
+    clearToast() {
+        if (this.toastTimer)
+            clearTimeout(this.toastTimer);
+        this.toastTimer = null;
+        this.toastState = null;
+        this.refreshStatus();
+    }
+    refreshStatus() {
+        if (this.phase === "ended" && !this.shuttingDown)
             return;
-        const note = extra ?? this.softNotice ?? undefined;
-        this.term.renderStatus((0, ui_1.statusBar)(this.state, this.term.cols, note ?? undefined));
+        this.screen.setStatus((0, ui_1.statusBar)({ state: this.state, cols: this.screen.cols, toast: this.toastState }));
     }
-    async shutdown() {
-        if (this.phase !== "ended")
-            this.phase = "ended";
-        if (this.softTimer)
-            clearTimeout(this.softTimer);
-        this.router.detach();
+    async shutdown(code) {
+        if (this.shuttingDown)
+            return;
+        this.shuttingDown = true;
+        this.phase = "ended";
+        if (this.toastTimer)
+            clearTimeout(this.toastTimer);
+        this.overlay.dispose();
+        await this.screen.hideOverlay();
         this.pty.killNow();
-        this.term.restore();
+        await this.screen.printBlock([
+            "",
+            ...(0, ui_1.goodbye)({
+                elapsedMs: Date.now() - this.startedAt,
+                switches: this.switches,
+                accounts: this.state.accounts.length,
+                cols: this.screen.cols,
+            }),
+        ]);
+        await this.screen.restore();
+        if (code !== undefined)
+            process.exit(code);
     }
-    printHelp() {
-        process.stdout.write(ui_1.HELP_TEXT + "\n");
+    /** For tests. */
+    get account() {
+        return (0, accounts_1.activeAccount)(this.state);
     }
 }
 exports.Application = Application;

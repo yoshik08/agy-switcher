@@ -1,6 +1,9 @@
-/* End-to-end: real binary in a PTY, mock agy, fake keytar.
- * Covers: startup, palette (/accounts), hard-limit autoswitch with token swap
- * and `agy -c` relaunch, autoswitch-off leaves everything alone.
+/* End-to-end: the real compiled binary in a PTY, a mock agy, a file-backed
+ * fake keytar, and a headless xterm rendering what a user would see.
+ *
+ * Covers: startup card + status bar, palette over agy and exact restore,
+ * hard-limit autoswitch (token swap + `agy -c` relaunch), autoswitch off,
+ * and the full /add flow (agy auth login → name dialog → switch → resume).
  */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -8,24 +11,35 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const pty = require("node-pty");
+const { Terminal } = require("@xterm/headless");
 
-const DIST = path.join(__dirname, "..", "dist", "index.js");
+const ROOT = path.join(__dirname, "..");
+const DIST = path.join(ROOT, "dist", "index.js");
+const COLS = 100;
+const ROWS = 30;
 
 function writeMockAgy(dir) {
-  const p = path.join(dir, "mock-agy.sh");
+  const p = path.join(dir, "agy");
   fs.writeFileSync(
     p,
     [
       "#!/bin/bash",
       'echo "mock-agy args: $*" >> "$MOCK_AGY_LOG"',
-      'echo "mock-agy ready ($*)"',
-      'while IFS= read -r line; do',
+      'if [ "$1" = "auth" ] && [ "$2" = "login" ]; then',
+      '  echo "mock login: opening browser"',
+      `  node -e 'const fs=require("fs");const F=process.env.KEYTAR_FILE;const kv=JSON.parse(fs.readFileSync(F,"utf8"));kv["gemini:antigravity"]=JSON.stringify({email:"fresh.face@gmail.com"});fs.writeFileSync(F,JSON.stringify(kv))'`,
+      "  exit 0",
+      "fi",
+      'echo "mock-agy ready ($*) Google AI Pro 64% remaining"',
+      "printf '> '",
+      "while IFS= read -r line; do",
       '  clean=$(echo "$line" | tr -d "\\r")',
       '  if [ "$clean" = "TRIGGER_LIMIT" ]; then',
       '    echo "Error: RESOURCE_EXHAUSTED: quota exceeded for model"',
       "  else",
       '    echo "echo: $clean"',
       "  fi",
+      "  printf '> '",
       "done",
       "",
     ].join("\n"),
@@ -42,14 +56,15 @@ function writeFakeKeytar(dir) {
     path.join(modDir, "index.js"),
     [
       "const fs = require('fs');",
-      "let kv = {};",
-      "try { kv = JSON.parse(process.env.KEYTAR_SEED || '{}'); } catch {}",
+      "const F = process.env.KEYTAR_FILE;",
       "const log = process.env.MOCK_KEYRING_LOG;",
+      "const rd = () => { try { return JSON.parse(fs.readFileSync(F, 'utf8')); } catch { return {}; } };",
+      "const wr = (kv) => fs.writeFileSync(F, JSON.stringify(kv));",
       "function note(op, s, a) { if (log) fs.appendFileSync(log, op + ' ' + s + ':' + a + '\\n'); }",
       "module.exports = {",
-      "  getPassword: async (s, a) => (s + ':' + a) in kv ? kv[s + ':' + a] : null,",
-      "  setPassword: async (s, a, p) => { kv[s + ':' + a] = p; note('set', s, a); },",
-      "  deletePassword: async (s, a) => { delete kv[s + ':' + a]; note('del', s, a); },",
+      "  getPassword: async (s, a) => { const kv = rd(); return (s + ':' + a) in kv ? kv[s + ':' + a] : null; },",
+      "  setPassword: async (s, a, p) => { const kv = rd(); kv[s + ':' + a] = p; wr(kv); note('set', s, a); },",
+      "  deletePassword: async (s, a) => { const kv = rd(); delete kv[s + ':' + a]; wr(kv); note('del', s, a); },",
       "};",
       "",
     ].join("\n")
@@ -57,154 +72,191 @@ function writeFakeKeytar(dir) {
   return path.join(dir, "fake-nm");
 }
 
-function seedState(dir) {
+function seed(dir, { autoswitch }) {
   const cfg = path.join(dir, "cfg");
   fs.mkdirSync(cfg, { recursive: true });
   const now = new Date().toISOString();
-  const state = {
-    version: 2,
-    activeAccountId: "id-personal",
-    autoswitch: true,
-    accounts: [
-      { id: "id-personal", name: "personal", email: "p@gmail.com", plan: "AI Pro", addedAt: now, lastUsed: now, lastQuota: null },
-      { id: "id-work", name: "work", email: "w@gmail.com", plan: "AI Pro", addedAt: now, lastUsed: null, lastQuota: null },
-    ],
-    settings: {
-      autoswitch: true,
-      agyPath: "agy",
-      loginCommand: ["auth", "login"],
-      resumeArgs: ["-c"],
-      preferConversationId: true,
-      forwardUsageToAgy: false,
-      handoffEnabled: false,
-      injectContinuePrompt: false,
-      continuePromptText: "",
-      limitCooldownMs: 2000,
-      switchLoopMax: 5,
-      switchLoopWindowMs: 60000,
-      rememberDirAccount: true,
-      paletteKey: "ctrl+g",
-    },
-    dirPrefs: {},
-  };
-  fs.writeFileSync(path.join(cfg, "state.json"), JSON.stringify(state), { mode: 0o600 });
-  return cfg;
+  fs.writeFileSync(
+    path.join(cfg, "state.json"),
+    JSON.stringify({
+      version: 2,
+      activeAccountId: "id-personal",
+      autoswitch,
+      accounts: [
+        { id: "id-personal", name: "personal", email: "p@gmail.com", plan: "AI Pro", addedAt: now, lastUsed: now, lastQuota: null },
+        { id: "id-work", name: "work", email: "w@gmail.com", plan: "AI Pro", addedAt: now, lastUsed: null, lastQuota: null },
+      ],
+      settings: { autoswitch, forwardUsageToAgy: false, limitCooldownMs: 1000, switchLoopMax: 5, switchLoopWindowMs: 60000 },
+      dirPrefs: {},
+    }),
+    { mode: 0o600 }
+  );
+  const keyring = path.join(dir, "keyring.json");
+  fs.writeFileSync(
+    keyring,
+    JSON.stringify({
+      "geminiswitcher:account:id-personal": "TOKEN_A",
+      "geminiswitcher:account:id-work": "TOKEN_B",
+      "gemini:antigravity": "TOKEN_A",
+    })
+  );
+  return { cfg, keyring };
 }
 
-function waitFor(getOutput, re, timeoutMs, label) {
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-    const iv = setInterval(() => {
-      if (re.test(getOutput())) {
-        clearInterval(iv);
-        resolve();
-      } else if (Date.now() - start > timeoutMs) {
-        clearInterval(iv);
-        reject(new Error(`timeout waiting for ${label}; output tail:\n${getOutput().slice(-800)}`));
-      }
-    }, 100);
-  });
-}
-
-async function runScenario({ autoswitch }) {
+/** Spawn the app; returns helpers to type and to read the rendered screen. */
+async function session(opts, body) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gsw-e2e-"));
-  const mockAgy = writeMockAgy(dir);
+  const agy = writeMockAgy(dir);
   const fakeNm = writeFakeKeytar(dir);
-  const cfg = seedState(dir);
+  const { cfg, keyring } = seed(dir, opts);
   const agyLog = path.join(dir, "agy.log");
   const keyringLog = path.join(dir, "keyring.log");
   fs.writeFileSync(agyLog, "");
   fs.writeFileSync(keyringLog, "");
 
-  if (autoswitch === false) {
-    const st = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
-    st.settings.autoswitch = false;
-    st.autoswitch = false;
-    fs.writeFileSync(path.join(cfg, "state.json"), JSON.stringify(st));
-  }
+  // Point `require("keytar")` in the child at our fake without touching the
+  // real node_modules (other test files run in parallel and need it).
+  const preload = path.join(dir, "fake-keytar-preload.js");
+  fs.writeFileSync(
+    preload,
+    `const M = require("module"); const orig = M._resolveFilename;
+M._resolveFilename = function (req, ...rest) {
+  if (req === "keytar") return ${JSON.stringify(path.join(fakeNm, "keytar", "index.js"))};
+  return orig.call(this, req, ...rest);
+};`
+  );
 
-  // Hide the real keytar so the child resolves our fake via NODE_PATH.
-  // (stashed inside the project dir — same filesystem, rename works)
-  const realKeytar = path.join(__dirname, "..", "node_modules", "keytar");
-  const stashed = path.join(__dirname, "..", ".keytar-stashed-for-test");
-  const hadReal = fs.existsSync(realKeytar);
-  if (hadReal) fs.renameSync(realKeytar, stashed);
-
-  let output = "";
-  const child = pty.spawn("node", [DIST, "--agy-path", mockAgy], {
+  const term = new Terminal({ cols: COLS, rows: ROWS, scrollback: 500, allowProposedApi: true });
+  const child = pty.spawn("node", ["-r", preload, DIST, "--agy-path", agy], {
     name: "xterm-256color",
-    cols: 100,
-    rows: 30,
+    cols: COLS,
+    rows: ROWS,
     cwd: dir,
     env: {
       ...process.env,
       GEMINISWITCHER_DIR: cfg,
-      NODE_PATH: fakeNm,
+      KEYTAR_FILE: keyring,
       MOCK_AGY_LOG: agyLog,
       MOCK_KEYRING_LOG: keyringLog,
-      KEYTAR_SEED: JSON.stringify({
-        "geminiswitcher:account:id-personal": "TOKEN_A",
-        "geminiswitcher:account:id-work": "TOKEN_B",
-        "gemini:antigravity": "TOKEN_A",
-      }),
+      NO_COLOR: "",
     },
   });
-  child.onData((d) => (output += d));
-  // eslint-disable-next-line no-control-regex
-  const strip = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\x1b[()][0-9A-B]/g, "");
-  const getOutput = () => strip(output);
+  child.onData((d) => term.write(d));
 
-  const done = (async () => {
-    try {
-      await waitFor(getOutput, /mock-agy ready/, 15000, "agy startup");
-
-      // Palette: "/" opens, "accounts" + enter lists accounts.
-      child.write("/");
-      await waitFor(getOutput, /❯ \//, 8000, "palette open");
-      child.write("accounts\r");
-      await waitFor(getOutput, /personal/, 8000, "accounts table");
-
-      // Trigger a hard limit.
-      const before = fs.readFileSync(agyLog, "utf8");
-      child.write("TRIGGER_LIMIT\r");
-      await waitFor(getOutput, /RESOURCE_EXHAUSTED/, 8000, "limit echo");
-
-      if (autoswitch === false) {
-        await new Promise((r) => setTimeout(r, 2500));
-        assert.match(getOutput(), /autoswitch is.*off/i);
-        const after = fs.readFileSync(agyLog, "utf8");
-        assert.equal(after, before, "agy must not relaunch when autoswitch is off");
-        assert.ok(!fs.readFileSync(keyringLog, "utf8").includes("set gemini:antigravity"), "keyring untouched");
-        return { output: getOutput(), agyLog: after };
-      }
-
-      await waitFor(getOutput, /limit detected/i, 15000, "switch panel");
-      await waitFor(getOutput, /resumed on/, 15000, "switch completion");
-      await waitFor(getOutput, /mock-agy ready \(-c\)/, 15000, "agy relaunch with -c");
-
-      const keyringOps = fs.readFileSync(keyringLog, "utf8");
-      assert.ok(keyringOps.includes("set gemini:antigravity"), "active slot rewritten:\n" + keyringOps);
-      const state = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
-      assert.equal(state.activeAccountId, "id-work");
-      return { output: getOutput(), agyLog: fs.readFileSync(agyLog, "utf8") };
-    } finally {
-      try {
-        child.kill();
-      } catch {}
-      if (hadReal) fs.renameSync(stashed, realKeytar);
+  const screen = () =>
+    new Promise((res) =>
+      term.write("", () => {
+        const b = term.buffer.active;
+        const lines = [];
+        for (let y = 0; y < ROWS; y++) lines.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? "");
+        res(lines);
+      })
+    );
+  const text = async () => (await screen()).join("\n");
+  const waitFor = async (re, label, timeoutMs = 10000) => {
+    const start = Date.now();
+    for (;;) {
+      const t = await text();
+      if (re.test(t)) return t;
+      if (Date.now() - start > timeoutMs) throw new Error(`timeout waiting for ${label}; screen:\n${t}`);
+      await new Promise((r) => setTimeout(r, 80));
     }
-  })();
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  const result = await done;
-  fs.rmSync(dir, { recursive: true, force: true });
-  return result;
+  try {
+    await body({ child, screen, text, waitFor, sleep, cfg, agyLog, keyringLog, keyring });
+  } finally {
+    try {
+      child.kill();
+    } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
+test("e2e: startup, palette overlays agy and restores it exactly", async () => {
+  await session({ autoswitch: true }, async ({ child, screen, waitFor, sleep }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    await waitFor(/geminiswitcher v\d/, "welcome card");
+    let s = await screen();
+    assert.match(s[ROWS - 1], /personal · Pro.*⇄ auto · \/ commands/, "status bar pinned to the last row");
+
+    child.write("hello\r");
+    await waitFor(/echo: hello/, "agy echo");
+    await sleep(200);
+    const before = await screen();
+
+    child.write("/");
+    await waitFor(/✦ commands/, "palette");
+    s = await screen();
+    assert.ok(s.some((l) => /\/switch \[name\]/.test(l)));
+    child.write("\x1b");
+    await sleep(500);
+    assert.deepEqual(await screen(), before, "screen restored cell-for-cell after esc");
+
+    child.write("/accounts\r");
+    await waitFor(/✦ accounts/, "accounts card");
+    s = await screen();
+    assert.ok(s.some((l) => /● personal/.test(l)) && s.some((l) => /○ work/.test(l)));
+    child.write("\x1b");
+    await sleep(500);
+    assert.deepEqual(await screen(), before, "restored after card");
+  });
+}, { timeout: 60000 });
+
 test("e2e: hard limit triggers autoswitch, token swap, agy -c relaunch", async () => {
-  const { output } = await runScenario({ autoswitch: true });
-  assert.match(output, /Now on/);
-}, { timeout: 90000 });
+  await session({ autoswitch: true }, async ({ child, waitFor, cfg, agyLog, keyringLog, keyring }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    child.write("TRIGGER_LIMIT\r");
+    await waitFor(/RESOURCE_EXHAUSTED\)/, "limit panel title");
+    await waitFor(/switched personal → work/, "switch record", 15000);
+    await waitFor(/mock-agy ready \(-c\)/, "agy relaunch with -c", 15000);
+    await waitFor(/now on work/, "toast");
+
+    assert.ok(fs.readFileSync(keyringLog, "utf8").includes("set gemini:antigravity"));
+    assert.equal(JSON.parse(fs.readFileSync(keyring, "utf8"))["gemini:antigravity"], "TOKEN_B");
+    const state = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
+    assert.equal(state.activeAccountId, "id-work");
+    assert.match(fs.readFileSync(agyLog, "utf8"), /args: -c/);
+  });
+}, { timeout: 60000 });
 
 test("e2e: autoswitch off leaves account and process alone", async () => {
-  await runScenario({ autoswitch: false });
-}, { timeout: 90000 });
+  await session({ autoswitch: false }, async ({ child, waitFor, sleep, agyLog, keyringLog, screen }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    const before = fs.readFileSync(agyLog, "utf8");
+    child.write("TRIGGER_LIMIT\r");
+    await waitFor(/autoswitch is off/, "status toast");
+    await sleep(2000);
+    const s = await screen();
+    assert.match(s[ROWS - 1], /limit on personal/);
+    assert.equal(fs.readFileSync(agyLog, "utf8"), before, "agy must not relaunch when autoswitch is off");
+    assert.ok(!fs.readFileSync(keyringLog, "utf8").includes("set gemini:antigravity"), "keyring untouched");
+  });
+}, { timeout: 60000 });
+
+test("e2e: /add runs agy auth login, names the account, switches, resumes", async () => {
+  await session({ autoswitch: true }, async ({ child, waitFor, sleep, cfg, agyLog, keyring }) => {
+    await waitFor(/mock-agy ready/, "agy startup");
+    child.write("/add\r");
+    await waitFor(/hands the terminal to agy auth login/, "confirm dialog");
+    child.write("1");
+    await waitFor(/name this account/, "name dialog", 15000);
+    await waitFor(/signed in as fresh\.face@gmail\.com/, "email parsed");
+    child.write("\t\r"); // take the suggestion
+    await waitFor(/Switch to fresh-face/, "switch-now dialog");
+    child.write("1");
+    await waitFor(/added fresh-face/, "added record", 15000);
+    await waitFor(/mock-agy ready \(-c\)/, "agy resumed");
+    await sleep(300);
+
+    const state = JSON.parse(fs.readFileSync(path.join(cfg, "state.json"), "utf8"));
+    const added = state.accounts.find((a) => a.name === "fresh-face");
+    assert.ok(added, "account stored");
+    assert.equal(added.email, "fresh.face@gmail.com");
+    assert.equal(state.activeAccountId, added.id);
+    const kv = JSON.parse(fs.readFileSync(keyring, "utf8"));
+    assert.ok(kv[`geminiswitcher:account:${added.id}`], "token in vault");
+    assert.match(fs.readFileSync(agyLog, "utf8"), /args: auth login/);
+  });
+}, { timeout: 60000 });

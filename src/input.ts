@@ -3,26 +3,26 @@
  *   agy      — keystrokes go to the agy PTY. We track a best-effort line
  *              buffer; a "/" typed on an empty line (or Ctrl+G anywhere)
  *              opens the command palette instead of reaching agy.
- *   palette  — keystrokes go to the palette's line editor.
- *   blocking — a flow (switch/add) owns the screen; most keys are swallowed,
- *              Ctrl+C cancels where the flow allows it.
+ *   overlay  — keystrokes go to whatever overlay is open (palette, picker,
+ *              dialog…). Pasted newlines arrive as spaces.
+ *   blocking — a flow (switch/add) owns the screen; keys are swallowed.
  *
  * If line tracking ever desyncs (fancy editing in agy), the worst case is a
  * missed "/" — the user still has Ctrl+G. Nothing is ever misrouted silently.
  */
 import { StringDecoder } from "string_decoder";
 
-export type InputMode = "agy" | "palette" | "blocking";
+export type InputMode = "agy" | "overlay" | "blocking";
 
 export interface RouterEvents {
   /** A keystroke for agy (already filtered). */
   onAgyKey(ch: string): void;
   /** User asked for the command palette. */
   onPaletteOpen(prefill: string): void;
-  /** Keystroke while the palette is open. */
-  onPaletteKey(ch: string): void;
-  /** Keystroke while a blocking flow runs. Return true if handled. */
-  onBlockingKey(ch: string): boolean;
+  /** Keystroke while an overlay is open. */
+  onOverlayKey(ch: string): void;
+  /** Keystroke while a blocking flow runs. */
+  onBlockingKey?(ch: string): void;
   /** A line the user submitted to agy (best effort; only when tracking is trusted). */
   onLineSubmit?(line: string): void;
   /** The tracked input line changed (best effort; "" when untrusted or cleared). */
@@ -73,7 +73,7 @@ const PALETTE_KEYS = new Set(["\x07"]); // Ctrl+G
 
 export class InputRouter {
   private mode: InputMode = "agy";
-  private decoder = new StringDecoder("utf8");
+  private readonly decoder = new StringDecoder("utf8");
   private line = "";
   private lineTrusted = true;
   private inPaste = false;
@@ -85,26 +85,28 @@ export class InputRouter {
   }
 
   setMode(m: InputMode): void {
+    if (m === this.mode) return;
     this.mode = m;
-    if (m === "agy") {
-      this.inPaste = false;
-      this.line = "";
-      this.lineTrusted = true;
-    }
+    this.inPaste = false;
   }
 
-  attach(): void {
-    process.stdin.on("data", this.onData);
+  /** A fresh agy process starts with an empty prompt. */
+  resetLine(): void {
+    this.line = "";
+    this.lineTrusted = true;
+    this.inPaste = false;
   }
 
-  detach(): void {
-    process.stdin.off("data", this.onData);
-  }
-
-  private onData = (data: Buffer): void => {
-    const text = this.decoder.write(data);
+  /** Raw bytes from the terminal. */
+  feed = (data: Buffer | string): void => {
+    const text = typeof data === "string" ? data : this.decoder.write(data);
     for (const key of tokenizeKeys(text)) this.handleKey(key);
   };
+
+  /** True when the tracked agy input line is known to be empty. */
+  get lineEmpty(): boolean {
+    return this.lineTrusted && this.line === "";
+  }
 
   /** Route a single key (a character or a whole escape sequence). Public for testing. */
   handleKey(ch: string): void {
@@ -112,14 +114,16 @@ export class InputRouter {
   }
 
   private route(ch: string): void {
-    if (this.mode === "palette") {
-      this.events.onPaletteKey(ch);
+    if (this.mode === "overlay") {
+      if (PASTE_MARKERS.has(ch)) {
+        this.inPaste = ch === "\x1b[200~";
+        return;
+      }
+      this.events.onOverlayKey(this.inPaste && (ch === "\r" || ch === "\n") ? " " : ch);
       return;
     }
     if (this.mode === "blocking") {
-      if (!this.events.onBlockingKey(ch)) {
-        // default: swallow quietly (flow owns the screen)
-      }
+      this.events.onBlockingKey?.(ch);
       return;
     }
     this.routeAgy(ch);

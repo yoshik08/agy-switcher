@@ -33,206 +33,275 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.resumeArgs = resumeArgs;
 exports.switchFlow = switchFlow;
+exports.suggestName = suggestName;
 exports.addFlow = addFlow;
 exports.writeHandoffFile = writeHandoffFile;
-/* Guided flows: account switching and adding.
- * Both take over the screen with a clean panel, run an explicit sequence,
- * and hand the terminal back. Nothing happens invisibly.
+/* Guided flows: switching and adding accounts.
+ *
+ * Switch: a progress overlay ticks through quit → keyring → relaunch, then a
+ * one-line record lands in the transcript and agy resumes underneath.
+ * Add: agy steps aside, the real terminal goes to `agy auth login`, then we
+ * take the screen back, ask for a name in a dialog, and resume agy.
  */
-const child_process = __importStar(require("child_process"));
+const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
-const readline = __importStar(require("readline"));
 const accounts_1 = require("./accounts");
-const store_1 = require("./store");
 const keyring_1 = require("./keyring");
+const widgets_1 = require("./widgets");
+const style_1 = require("./style");
 const ui_1 = require("./ui");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function resumeArgs(state, conversationId) {
     const s = state.settings;
     if (s.preferConversationId && conversationId)
         return ["--conversation", conversationId];
     return s.resumeArgs.length > 0 ? s.resumeArgs : ["-c"];
 }
-function ask(question) {
-    return new Promise((resolve) => {
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        rl.question(question, (ans) => {
-            rl.close();
-            resolve(ans);
-        });
-    });
-}
-/** Run fn with the terminal in cooked mode (for readline prompts). */
-async function cooked(term, fn) {
-    const wasRaw = term.isRaw;
-    term.exitRaw();
-    try {
-        return await fn();
-    }
-    finally {
-        if (wasRaw)
-            term.enterRaw();
-    }
-}
-function step(text) {
-    process.stdout.write(`  ${(0, ui_1.dim)("→")} ${text}\n`);
-}
-function stepOk(text) {
-    process.stdout.write(`  ${(0, ui_1.green)("✓")} ${text}\n`);
-}
 /* ---------------------------------------------------------- switch flow */
 async function switchFlow(ctx, target, reason, signal) {
-    const { state, term, pty, router } = ctx;
-    router.setMode("blocking");
+    const { state, pty, overlay, screen } = ctx;
     const prev = (0, accounts_1.activeAccount)(state);
     const next = target ?? (0, accounts_1.pickNextAccount)(state);
-    const title = signal
-        ? `${(0, ui_1.yellow)("▲")} limit detected ${(0, ui_1.dim)(`(${signal})`)}`
-        : `${(0, ui_1.cyan)("◆")} switching account`;
-    term.write((0, ui_1.panel)(title, []));
     if (!next) {
-        (0, ui_1.err)(`No other account to switch to. Add one with ${(0, ui_1.cyan)("/add")} — staying on ` +
-            (prev ? `"${prev.name}"` : "the current account") + ".");
-        router.setMode("agy");
-        ctx.refreshStatus();
+        ctx.toast(signal
+            ? `${prev?.name ?? "this account"} is out of quota and there's no other account — /add one`
+            : "no other account to switch to — /add one", "bad", 15000);
         return false;
     }
+    const prevName = prev?.name ?? "?";
+    const title = signal
+        ? `${(0, style_1.warnc)("▲")} ${(0, style_1.bold)(prevName)} ${(0, style_1.pick)(style_1.COPY.limitQuips)} ${(0, style_1.muted)(`(${signal})`)}`
+        : `${(0, style_1.gradient)("✦")} switching ${(0, style_1.bold)(prevName)} → ${(0, style_1.bold)(next.name)}`;
+    const args = resumeArgs(state, ctx.conversationId());
+    const prog = new widgets_1.Progress(title, [`quit agy on ${prevName}`, `put ${next.name}'s token in agy's keyring slot`, `relaunch agy ${args.join(" ")}`], (0, style_1.pick)(style_1.COPY.switchVerbs));
+    const started = Date.now();
+    void overlay.open(prog);
     try {
-        step(`from ${prev ? (0, ui_1.accountLabel)(prev) : (0, ui_1.dim)("none")} ${(0, ui_1.dim)("→")} to ${(0, ui_1.accountLabel)(next)} ${(0, ui_1.dim)(`(${reason})`)}`);
-        if (state.settings.handoffEnabled) {
-            writeHandoffFile(ctx, prev, next, signal ?? reason);
-        }
-        step("quitting agy…");
+        let handoff = null;
+        if (state.settings.handoffEnabled)
+            handoff = writeHandoffFile(ctx, prev, next, signal ?? reason);
+        prog.at(0);
         await pty.terminate();
-        step("installing token in system keyring…");
+        prog.at(1);
         await (0, accounts_1.activate)(state, next, ctx.cwd);
-        stepOk(`keyring now serves "${next.name}"`);
-        const args = resumeArgs(state, ctx.conversationId());
-        step(`relaunching ${(0, ui_1.cyan)(`agy ${args.join(" ")}`)}…`);
-        pty.spawn(args, term.cols, term.ptyRows);
-        stepOk(`resumed on "${next.name}"`);
+        prog.at(2);
+        // Let the panel be seen — a switch that flashes by feels like a glitch.
+        const shown = Date.now() - started;
+        if (shown < 900)
+            await sleep(900 - shown);
+        prog.finish("done");
+        overlay.redraw();
+        await sleep(250);
+        await overlay.closeNow();
+        const details = [
+            (0, style_1.muted)(signal ? `${prevName} hit ${signal} · resuming with agy ${args.join(" ")}` : `${reason} · resuming with agy ${args.join(" ")}`),
+        ];
+        if (handoff)
+            details.push((0, style_1.muted)(`snapshot → ${path.basename(handoff)}`));
+        await screen.printBlock(["", ...(0, ui_1.record)(`switched ${(0, style_1.bold)(prevName)} → ${(0, style_1.gradient)(next.name)}`, details), ""]);
+        if (!ctx.spawnAgy(args))
+            return false;
         if (state.settings.injectContinuePrompt && state.settings.continuePromptText.trim()) {
             setTimeout(() => pty.write(state.settings.continuePromptText.trim() + "\r"), 1500);
         }
-        term.write("\n");
-        (0, ui_1.ok)(`Now on ${(0, ui_1.accountLabel)(next)}.`);
+        ctx.toast(`now on ${next.name} ✦`, "ok", 5000);
+        return true;
     }
     catch (e) {
-        (0, ui_1.err)(e instanceof Error ? e.message : String(e));
-        // Try to get agy back up even if the switch failed.
+        const msg = e instanceof Error ? e.message : String(e);
+        prog.finish("fail");
+        prog.note = msg;
+        overlay.redraw();
+        await sleep(1800);
+        await overlay.closeNow();
+        await screen.printBlock(["", ...(0, ui_1.record)((0, style_1.badc)("switch failed"), [(0, style_1.muted)(msg)], (0, style_1.badc)("✗")), ""]);
         if (!pty.alive) {
-            try {
-                pty.spawn(resumeArgs(state, ctx.conversationId()), term.cols, term.ptyRows);
-                (0, ui_1.warn)("Relaunched agy on the previous account.");
-            }
-            catch {
-                (0, ui_1.err)("Could not relaunch agy. Restart geminiswitcher.");
-            }
+            if (ctx.spawnAgy(resumeArgs(state, ctx.conversationId())))
+                ctx.toast(`still on ${prevName} — agy relaunched`, "warn", 8000);
         }
-        router.setMode("agy");
-        ctx.refreshStatus();
         return false;
     }
-    router.setMode("agy");
-    ctx.refreshStatus();
-    return true;
 }
 /* ------------------------------------------------------------- add flow */
-async function addFlow(ctx, sessionRunning) {
-    const { state, term, pty, router } = ctx;
-    router.setMode("blocking");
-    term.write((0, ui_1.panel)(`${(0, ui_1.cyan)("◆")} add a google account`, []));
-    const prevToken = await (0, keyring_1.getActiveToken)().catch(() => null);
-    try {
-        if (sessionRunning) {
-            const go = await cooked(term, () => ask(`This briefly restarts agy (it will resume). Continue? ${(0, ui_1.dim)("[y/N]")} `));
-            if (!/^y(es)?$/i.test(go.trim())) {
-                (0, ui_1.info)("Cancelled — agy left running.");
-                return;
+/** Run a program on the real terminal; resolves when it exits. */
+function runInherit(bin, args) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const settle = (v) => {
+            if (!settled) {
+                settled = true;
+                resolve(v);
             }
-            step("stopping agy…");
-            await pty.terminate();
-        }
-        const cmd = state.settings.loginCommand;
-        step(`Running ${(0, ui_1.cyan)(`agy ${cmd.join(" ")}`)} — complete the Google login in your browser…`);
-        term.write((0, ui_1.dim)("  (the login runs in your real terminal, not inside geminiswitcher)\n"));
-        // Leave raw mode off for the login's own terminal UI.
-        term.exitRaw();
-        let loginOk = false;
-        let loginErr = "";
+        };
+        // Ctrl+C belongs to the login, not to us.
+        const ignore = () => undefined;
+        process.on("SIGINT", ignore);
+        const cleanup = () => process.off("SIGINT", ignore);
         try {
-            const res = child_process.spawnSync(state.settings.agyPath, cmd, { stdio: "inherit" });
-            if (res.error)
-                loginErr = res.error.message;
-            else if (res.status !== 0)
-                loginErr = res.status === null ? `stopped by ${res.signal}` : `exit code ${res.status}`;
-            else
-                loginOk = true;
+            const child = (0, child_process_1.spawn)(bin, args, { stdio: "inherit" });
+            child.on("error", (e) => {
+                cleanup();
+                settle({ ok: false, error: e.message });
+            });
+            child.on("exit", (code, sig) => {
+                cleanup();
+                if (code === 0)
+                    settle({ ok: true });
+                else
+                    settle({ ok: false, error: code === null ? `stopped by ${sig}` : `exit code ${code}` });
+            });
         }
         catch (e) {
-            loginErr = e instanceof Error ? e.message : String(e);
+            cleanup();
+            settle({ ok: false, error: e instanceof Error ? e.message : String(e) });
         }
-        term.enterRaw();
-        if (!loginOk) {
-            if (prevToken)
-                await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
-            (0, ui_1.err)(`Could not run ${(0, ui_1.cyan)(`agy ${cmd.join(" ")}`)} (${loginErr || "unknown error"}). ` +
-                `Check that agy is installed, or set a custom ${(0, ui_1.cyan)("loginCommand")} in the config.`);
+    });
+}
+function suggestName(email, taken) {
+    let base = (email?.split("@")[0] ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!base)
+        base = taken.length === 0 ? "personal" : "work";
+    let n = base;
+    for (let i = 2; taken.some((t) => t.toLowerCase() === n); i++)
+        n = `${base}${i}`;
+    return n;
+}
+async function addFlow(ctx) {
+    const { state, pty, overlay, screen } = ctx;
+    const sessionRunning = pty.alive;
+    const cmd = state.settings.loginCommand;
+    const cmdText = `agy ${cmd.join(" ")}`;
+    if (sessionRunning) {
+        const go = await overlay.open((0, widgets_1.confirm)(`${(0, style_1.gradient)("✦")} add a google account`, [
+            `This hands the terminal to ${(0, style_1.bold)(cmdText)} for a browser login.`,
+            (0, style_1.muted)("agy steps aside meanwhile and resumes right where it was (agy -c)."),
+        ], "Let's do it", "Not now"));
+        if (!go) {
+            ctx.toast("no worries — agy left running", "info");
+            return;
+        }
+    }
+    const prevToken = await (0, keyring_1.getActiveToken)().catch(() => null);
+    let resumeOn = resumeArgs(state, ctx.conversationId());
+    let restored = false;
+    const restorePrev = async () => {
+        if (prevToken && !restored) {
+            restored = true;
+            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
+        }
+    };
+    try {
+        if (sessionRunning)
+            await pty.terminate();
+        await overlay.closeNow();
+        await screen.printBlock([
+            "",
+            ...(0, ui_1.record)(`adding a google account`, [
+                (0, style_1.muted)(`running ${cmdText} — finish signing in in your browser`),
+                (0, style_1.faint)("(this is agy's own login, running in your real terminal)"),
+            ]),
+            "",
+        ]);
+        await screen.suspend();
+        const res = await runInherit(state.settings.agyPath, cmd);
+        await screen.resume();
+        if (!res.ok) {
+            await restorePrev();
+            await screen.printBlock((0, ui_1.record)((0, style_1.badc)(`${cmdText} didn't finish`), [
+                (0, style_1.muted)(`${res.error ?? "unknown error"} · nothing was stored`),
+                (0, style_1.faint)(`wrong login command? set "loginCommand" in ~/.config/geminiswitcher/state.json`),
+            ], (0, style_1.badc)("✗")));
             return;
         }
         const captured = await (0, keyring_1.getActiveToken)().catch(() => null);
         if (!captured) {
-            (0, ui_1.err)("Login finished but no credential landed in the keyring. Nothing was stored.");
-            if (prevToken)
-                await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
+            await restorePrev();
+            await screen.printBlock((0, ui_1.record)((0, style_1.badc)("login finished, but no credential showed up in the keyring"), [(0, style_1.muted)("nothing was stored")], (0, style_1.badc)("✗")));
             return;
         }
         const dup = await (0, keyring_1.findVaultOwner)(captured, state.accounts.map((a) => a.id)).catch(() => null);
         if (dup) {
+            await restorePrev();
             const existing = state.accounts.find((a) => a.id === dup);
-            (0, ui_1.warn)(`That Google account is already added as "${existing?.name ?? dup}".`);
-            if (prevToken)
-                await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
+            await screen.printBlock((0, ui_1.record)((0, style_1.warnc)(`that google account is already here as "${existing?.name ?? dup}"`), [(0, style_1.muted)("nothing changed")], (0, style_1.warnc)("▲")));
             return;
         }
-        const name = await cooked(term, () => ask(`${(0, ui_1.cyan)("Name this account")} (e.g. personal, work): `));
-        const account = await (0, accounts_1.registerAccount)(state, name || "account", captured);
-        stepOk(`Stored "${account.name}"${account.email ? ` <${account.email}>` : ""} in the OS keyring.`);
-        if (state.accounts.length === 1) {
-            state.activeAccountId = account.id;
-            account.lastUsed = new Date().toISOString();
-            (0, store_1.saveState)(state);
-            (0, ui_1.ok)(`"${account.name}" is now the active account.`);
+        // Peek at the email before naming (registerAccount does the real parse).
+        const probe = await registerProbe(captured);
+        const suggestion = suggestName(probe, state.accounts.map((a) => a.name));
+        const name = await overlay.open(new widgets_1.TextInput({
+            title: `${(0, style_1.gradient)("✦")} name this account`,
+            message: [
+                `${(0, style_1.good)("✓")} signed in${probe ? ` as ${(0, style_1.bold)(probe)}` : ""}`,
+                (0, style_1.muted)("what should we call it? (used in /switch <name>)"),
+            ],
+            placeholder: suggestion,
+            validate: (v) => state.accounts.some((a) => a.name.toLowerCase() === v.toLowerCase())
+                ? `"${v}" is taken`
+                : /\s/.test(v)
+                    ? "no spaces, please"
+                    : null,
+        }));
+        if (!name) {
+            await overlay.closeNow();
+            await restorePrev();
+            await screen.printBlock((0, ui_1.record)((0, style_1.muted)("adding cancelled — nothing was stored")));
+            return;
         }
-        else if (prevToken) {
-            await (0, keyring_1.setActiveToken)(prevToken).catch(() => undefined);
-            (0, ui_1.info)(`Kept your current account — ${(0, ui_1.cyan)(`/switch ${account.name}`)} to move over.`);
+        const account = await (0, accounts_1.registerAccount)(state, name, captured);
+        let switched = false;
+        if (state.accounts.length === 1 || !prevToken) {
+            await (0, accounts_1.activate)(state, account, ctx.cwd);
+            switched = true;
         }
         else {
-            // No previous session: activate the new account.
-            await (0, accounts_1.activate)(state, account, ctx.cwd);
-            (0, ui_1.ok)(`"${account.name}" is now the active account.`);
+            const go = await overlay.open((0, widgets_1.confirm)(`${(0, style_1.gradient)("✦")} ${(0, style_1.bold)(account.name)} is ready`, [`Switch to ${(0, style_1.bold)(account.name)} now, or stay where you were?`], `Switch to ${account.name}`, "Stay put"));
+            if (go) {
+                await (0, accounts_1.activate)(state, account, ctx.cwd);
+                switched = true;
+                resumeOn = resumeArgs(state, ctx.conversationId());
+            }
+            else {
+                await restorePrev();
+            }
         }
+        await overlay.closeNow();
+        await screen.printBlock([
+            ...(0, ui_1.record)(`added ${(0, style_1.gradient)(account.name)}${account.email ? (0, style_1.muted)(` <${account.email}>`) : ""}`, [
+                (0, style_1.muted)(switched ? `active now · token stored in the OS keyring` : `stored in the OS keyring · /switch ${account.name} when you want it`),
+            ]),
+            "",
+        ]);
+        ctx.toast(switched ? `welcome aboard, ${account.name} ✦` : `${account.name} is on the bench, ready`, "ok", 5000);
+    }
+    catch (e) {
+        await overlay.closeNow();
+        await restorePrev();
+        await screen.printBlock((0, ui_1.record)((0, style_1.badc)("adding failed"), [(0, style_1.muted)(e instanceof Error ? e.message : String(e))], (0, style_1.badc)("✗")));
     }
     finally {
-        if (sessionRunning && !pty.alive) {
-            step("relaunching agy…");
-            pty.spawn(resumeArgs(state, ctx.conversationId()), term.cols, term.ptyRows);
-            stepOk("agy is back.");
-        }
-        router.setMode("agy");
-        ctx.refreshStatus();
+        if (sessionRunning && !pty.alive)
+            ctx.spawnAgy(resumeOn);
     }
+}
+async function registerProbe(token) {
+    // Reuse the account module's parser without storing anything.
+    const { extractEmail } = await Promise.resolve().then(() => __importStar(require("./accounts")));
+    return extractEmail(token);
 }
 /* --------------------------------------------------------------- handoff */
 function writeHandoffFile(ctx, from, to, reason) {
     const file = path.join(ctx.cwd, "handoff.md");
     const tail = ctx
         .recentOutput()
-        .slice(-6000)
         // eslint-disable-next-line no-control-regex
-        .replace(/\x1b\[[0-9;]*m/g, "");
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        // eslint-disable-next-line no-control-regex
+        .replace(/\x1b\][^\x07]*\x07/g, "")
+        .slice(-4000);
     const body = [
         "# geminiswitcher handoff",
         "",
@@ -246,11 +315,10 @@ function writeHandoffFile(ctx, from, to, reason) {
         "## recent output tail (may be incomplete)",
         "",
         "```",
-        tail.trim().slice(-4000),
+        tail.trim(),
         "```",
         "",
     ].join("\n");
     fs.writeFileSync(file, body);
-    (0, ui_1.ok)(`Wrote ${(0, ui_1.cyan)("handoff.md")} ${(0, ui_1.dim)("(opt-in snapshot)")} → ${file}`);
     return file;
 }

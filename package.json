@@ -1,7 +1,7 @@
 {
   "name": "geminiswitcher",
-  "version": "2.0.0",
-  "description": "Claude Code-style terminal wrapper for Google Antigravity CLI (agy) — manage multiple Google AI accounts with automatic limit-based switching",
+  "version": "2.1.0",
+  "description": "Claude Code-style home for Google Antigravity CLI (agy) — manage multiple Google AI accounts with automatic limit-based switching",
   "license": "MIT",
   "author": "yoshik08",
   "repository": {
@@ -37,6 +37,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@xterm/headless": "^6.0.0",
     "keytar": "^7.9.0",
     "node-pty": "^1.0.0"
   },

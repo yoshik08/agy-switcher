@@ -1,4 +1,4 @@
-<h1 align="center">geminiswitcher</h1>
+<h1 align="center">✦ geminiswitcher</h1>
 HALTED!!
 <p align="center">
   <a href="https://www.npmjs.com/package/geminiswitcher"><img alt="npm version" src="https://img.shields.io/npm/v/geminiswitcher?label=version&color=f5f5f7&style=for-the-badge&labelColor=1c1c1e"></a>
@@ -19,24 +19,19 @@ HALTED!!
   <a href="#limitations-read-these">Limitations</a>
 </p>
 
-**geminiswitcher is a Claude Code–style home for the Google Antigravity CLI (`agy`).** Work across several Google AI Pro / Plus accounts, and when one hits its limits, geminiswitcher switches to the next and resumes your conversation, without you logging in and out.
+**geminiswitcher is a Claude Code–style home for the Google Antigravity CLI (`agy`).** Work across several Google AI Pro / Plus accounts, and when one hits its limits, geminiswitcher hops to the next and resumes your conversation, without you logging in and out.
 
-Run it inside any project directory, just like `claude` or `agy`:
+<p align="center"><img src="docs/02-palette.png" width="820" alt="The command palette floating over an agy session, with the status bar pinned below"></p>
 
-```
-$ geminiswitcher
+Run it inside any project directory, just like `claude` or `agy`. You get:
 
-  ◆ geminiswitcher  v2.0.0
-  claude-code-style home for the antigravity cli
+- **A welcome card** with your directory, account and autoswitch state, plus a tip.
+- **A status bar pinned to the bottom row**: `✦ personal · Pro · ▰▰▰▰▱ 72%` on the left, `⇄ auto · / commands` on the right. Notifications appear there briefly ("✓ now on work ✦") and never print into agy's screen.
+- **A command palette** that floats over agy. Press `/` on an empty prompt (or `ctrl+g` anywhere) to open it. It has fuzzy search and tab completion (including account names), `esc` closes it, and backspacing past the `/` closes it too.
+- **Floating dialogs** instead of prompts that scroll away: pickers, confirmations, text inputs, cards and toggle lists, all driven by the keyboard.
+- **A little personality**: a sparkle spinner with rotating verbs ("Sweet-talking the keyring…", "Smuggling context across…") and `⎿` transcript records, plus a sign-off when you quit.
 
-  directory    ~/projects/foo
-  account      personal <you@gmail.com> · AI Pro
-  autoswitch   on
-
-  press / or ctrl+g for commands · launching agy…
-```
-
-Once running, a status bar stays pinned to the bottom of your terminal (`● personal · Pro · autoswitch on`). Press `/` (or `ctrl+g` anywhere) for the command palette, with fuzzy search, tab completion and `esc` to cancel. Everything else goes straight to `agy`.
+Everything else you type goes straight to `agy`.
 
 <table>
   <tr><td><b>Works with</b></td><td>The Google Antigravity CLI (<code>agy</code>) and Google AI Pro / Plus accounts</td></tr>
@@ -44,7 +39,6 @@ Once running, a status bar stays pinned to the bottom of your terminal (`● per
   <tr><td><b>Needs</b></td><td>Node.js 18+ and <code>agy</code> on your PATH</td></tr>
   <tr><td><b>Price</b></td><td>Free and MIT-licensed</td></tr>
   <tr><td><b>Privacy</b></td><td>Tokens stay in your OS keyring. No telemetry, and no network calls except npm's own</td></tr>
-  <tr><td><b>Latest</b></td><td><a href="https://www.npmjs.com/package/geminiswitcher">2.0.0</a> on npm</td></tr>
 </table>
 
 ## Installation
@@ -55,7 +49,7 @@ Requires **Node.js 18+** and the `agy` CLI on your PATH.
 npm install -g geminiswitcher
 ```
 
-On Linux you also need a Secret Service keyring provider (e.g. `gnome-keyring`); macOS Keychain and Windows Credential Manager work out of the box.
+On Linux you also need a Secret Service keyring provider (e.g. `gnome-keyring`). macOS Keychain and Windows Credential Manager work out of the box.
 
 ## First run
 
@@ -64,7 +58,7 @@ cd ~/projects/foo
 geminiswitcher
 ```
 
-If no accounts exist, you're guided through adding one: geminiswitcher runs **`agy auth login`** (the correct login flow) and stores the resulting credential in your OS keyring. Name it (`personal`, `work`, …) and you're in. The active account for each directory is remembered.
+If no accounts exist, geminiswitcher walks you through adding one. It runs agy's login (`agy auth login` by default; see the [FAQ](#faq) if yours differs) and copies the resulting credential into its own vault in your OS keyring. It suggests a name from the email address, and you're in. Each directory remembers which account it last used.
 
 You can also add accounts without starting a session:
 
@@ -74,103 +68,115 @@ geminiswitcher --add
 
 ## Commands
 
-All commands run in geminiswitcher — `agy` never sees them.
+Press `/` on an empty agy prompt, or `ctrl+g` anywhere. agy never sees any of these.
 
 | Command | What it does |
 |---|---|
-| `/add` | Add a Google account via `agy auth login` (token → OS keyring vault) |
-| `/accounts` (alias `/list`) | All accounts: plan, observed quota, last used, active marker |
-| `/usage` | Quota table for all accounts, then live current-account usage from agy |
-| `/switch <name>` | Switch now — tab-completes account names, resumes with `agy -c` |
-| `/autoswitch-on` | Auto-switch when a hard limit is hit |
-| `/autoswitch-off` | Never switch automatically (and no `handoff.md`, ever) |
+| `/switch [name]` | Hop to another account. With no name, it opens a picker. Tab completes names. Resumes with `agy -c` |
+| `/accounts` (`/list`) | Every account with its plan, a quota meter, and when it was last used |
+| `/usage` | The same card, then asks agy for live numbers (only if agy's prompt is empty) |
+| `/add` | Connect another Google account (hands the terminal to agy's login, then a name dialog) |
+| `/autoswitch [on\|off]` | Toggle hopping on hard limits. `/autoswitch-on` and `/autoswitch-off` still work |
+| `/config` | Toggle settings in place: autoswitch, handoff.md, per-folder memory, resume-by-id, … |
+| `/status` | This session at a glance: account, quota, storm guard, resume args, config path |
+| `/rename [name]` | Give an account a better name |
+| `/remove [name]` (`/rm`) | Forget an account and delete its token from the vault (asks first; refuses the active one) |
 | `/handoff` | Write a `handoff.md` snapshot on demand (opt-in, off by default) |
-| `/help` | Full help |
+| `/help` (`/?`) | Commands, keys and how autoswitch works |
+| `/quit` (`/exit`) | Leave geminiswitcher and agy |
+
+**Keys inside any dialog:** `↑↓` (or `ctrl+p` / `ctrl+n`, `j` / `k`) move, `⏎` selects, `1`–`9` pick numbered options, `tab` completes, `esc` backs out. Nothing ever gets stuck.
+
+<p align="center"><img src="docs/04-accounts.png" width="820" alt="The accounts card with quota meters"></p>
 
 ## Autoswitch
 
-**On** (default): when agy reports a hard limit (`RESOURCE_EXHAUSTED`, HTTP 429 with error context, quota/rate-limit exceeded), geminiswitcher takes over the screen with a clear progress panel, picks the least-recently-used account, swaps its token into the keyring slot agy reads (`service=gemini`, `account=antigravity`), and relaunches **`agy -c`** (or `--conversation <id>` when a conversation id was observed) in the same directory. Then it hands the terminal back.
+**On** (default): when agy reports a hard limit (`RESOURCE_EXHAUSTED`, HTTP 429 with error context, quota or rate limit exceeded), a progress panel takes over the bottom of the screen and ticks through three steps: quit agy, put the least-recently-used account's token into the keyring slot agy reads (`service=gemini`, `account=antigravity`), and relaunch **`agy -c`** (or `--conversation <id>` if a conversation id was seen) in the same directory. A one-line record lands in your scrollback:
 
-**Off**: nothing automatic happens. No switches, and **`handoff.md` is never written**. You stay put until you `/switch` manually.
+```
+✦ switched personal → work
+  ⎿  personal hit RESOURCE_EXHAUSTED · resuming with agy -c
+```
+
+<p align="center"><img src="docs/05-autoswitch.png" width="820" alt="The autoswitch progress panel"></p>
+
+**Off**: nothing automatic happens. A limit only produces a status-bar notice (`▲ limit on personal · autoswitch is off · /switch to hop`). There are no switches, and **`handoff.md` is never written**.
 
 Two safety rails:
 
-- **Cooldown** — one automatic reaction per minute max.
-- **Loop guard** — after 2 automatic switches within 10 minutes, autoswitch pauses itself and tells you (a limit storm would otherwise burn every account). `/autoswitch-on` resumes it.
+- **Cooldown**: at most one automatic reaction per minute.
+- **Storm guard**: after 2 automatic switches within 10 minutes, autoswitch pauses itself and tells you, because a limit storm would otherwise burn through every account. `/autoswitch on` resumes it.
 
-Quota figures in `/accounts` and the status bar are best-effort observations from agy's own output, not a billing API.
-
-## Context and resume
-
-Resume-based, like Claude Code. A running `agy` holds its token in memory, so every switch quits `agy` and relaunches with `agy -c`. The dying account is never asked to write a summary. `handoff.md` is strictly opt-in (`/handoff`, or enable it in config) — it never appears on its own, and never when autoswitch is off.
+Quota figures are best-effort observations from agy's own output, not a billing API.
 
 ## FAQ
 
 **Does a switch lose my conversation?**
-No, but it interrupts what's in flight. `agy` holds its token in memory, so a switch quits it, swaps the token and relaunches with `agy -c` (or `--conversation <id>`) in the same directory. Scrollback above the panel is preserved.
+No, but it interrupts whatever is in flight. agy holds its token in memory, so a switch quits it, swaps the token and relaunches it with `agy -c` (or `--conversation <id>`) in the same directory. Your scrollback is preserved.
+
+**Does the palette mess up agy's screen?**
+No. geminiswitcher keeps a cell-for-cell mirror of the screen (a headless xterm). A dialog is drawn over the bottom rows, any agy output that arrives meanwhile is held back, and when the dialog closes, the exact cells underneath (colours included) are repainted before the held output is released. The end-to-end tests check this byte for byte.
+
+**My agy signs in with `agy login`, not `agy auth login`.**
+The login command is configurable. Set `"loginCommand": ["login"]` under `settings` in `~/.config/geminiswitcher/state.json`. If the login fails, geminiswitcher tells you and stores nothing.
 
 **Can I run two sessions on different accounts?**
-Not at the same time. `agy` reads one machine-wide keyring slot, so the second activation wins.
-
-**How accurate are the quota numbers?**
-They're hints: geminiswitcher reads them from `agy`'s own output, not from a Google API.
+Not at the same time. agy reads one machine-wide keyring slot, so the second activation wins.
 
 **Will pasting code that contains "429" trigger a switch?**
-Usually not. Matches that merely echo what you just typed are ignored. When in doubt, `/switch` manually.
+Usually not: matches that merely echo what you just typed are ignored. When in doubt, use `/switch` manually.
 
-**How do I stop automatic switching?**
-Run `/autoswitch-off`. Nothing automatic happens after that, and `handoff.md` is never written.
+**Colours look wrong / I want none.**
+geminiswitcher detects truecolor, 256 and 16 colours and degrades accordingly. `NO_COLOR=1` turns colour off and `FORCE_COLOR=3` forces truecolor.
 
 ## How it works
 
 ```
-┌─────────────────────────────────────────────┐
-│ geminiswitcher (owns the terminal)          │
-│  · status bar pinned to the bottom line     │
-│  · / command palette (fuzzy + tab)          │
-│  · input router: agy / palette / blocking   │
-│  · limit detector + switch loop guard       │
-├─────────────────────────────────────────────┤
-│ agy (child PTY, relaunched on switch)       │
-├─────────────────────────────────────────────┤
-│ OS keyring                                  │
-│  · gemini/antigravity        ← agy reads    │
-│  · geminiswitcher/account:*  ← vault        │
-└─────────────────────────────────────────────┘
+┌──────────────────────────────────────────────┐ row 1
+│ scroll region: agy + geminiswitcher records  │ ← mirrored in a headless xterm
+│                 ╭─ ✦ commands ────────────╮  │   so dialogs float on top and
+│                 ╰─────────────────────────╯  │   restore exactly what was under
+├──────────────────────────────────────────────┤
+│ ✦ personal · Pro · ▰▰▰▱ 61%   ⇄ auto · / cmds│ status bar (outside the region)
+└──────────────────────────────────────────────┘
+  agy runs in a child PTY, relaunched on switch
+  OS keyring: gemini/antigravity      ← agy reads
+              geminiswitcher/account:* ← vault
 ```
 
-- Tokens live in the OS keyring. The vault (`geminiswitcher`) holds one entry per account; the single active slot (`gemini`/`antigravity`) is what agy reads. geminiswitcher copies vault → slot on every activation and repairs drift on startup.
-- State (accounts, settings, per-directory account memory) lives in `~/.config/geminiswitcher/state.json` (mode `0600`).
-- Limit detection is heuristic: strong patterns for hard limits, debounced, and matches are ignored when they merely echo what you just typed (pasted code containing "429" won't trigger a switch).
-- No telemetry. No network calls except npm's own. Everything is local.
+- **One ordered output queue.** The mirror parses every chunk before the same bytes go to the terminal, so whenever geminiswitcher draws (status bar, dialog), the mirror matches the screen exactly.
+- **Terminal hygiene.** agy's scroll-region resets are clamped to its own rows, so the status bar survives `clear`s and full-screen redraws. If agy uses the save-cursor slot, geminiswitcher stops using it and restores the cursor by position instead. Startup scrolls your previous output into scrollback rather than wiping it.
+- **Tokens live in the OS keyring.** The vault (`geminiswitcher`) holds one entry per account, and the single active slot (`gemini`/`antigravity`) is what agy reads. geminiswitcher copies vault → slot on every activation and repairs drift on startup.
+- **State** (accounts, settings, per-directory memory) lives in `~/.config/geminiswitcher/state.json` (mode `0600`).
+- **No telemetry.** No network calls except npm's own. Everything is local.
 
 ## Configuration
 
-`geminiswitcher --help` shows CLI flags. Settings live in `state.json` under `settings`:
+Most settings can be changed in `/config`. All of them live in `state.json` under `settings`:
 
 | Key | Default | Notes |
 |---|---|---|
-| `autoswitch` | `true` | master switch |
-| `agyPath` | `"agy"` | also `--agy-path` |
-| `loginCommand` | `["auth","login"]` | correct agy login flow — never `agy login` |
+| `autoswitch` | `true` | master switch (also `/autoswitch`) |
+| `agyPath` | `"agy"` | also `--agy-path`; checked on startup with a friendly error |
+| `loginCommand` | `["auth","login"]` | the args geminiswitcher runs to sign agy in |
 | `resumeArgs` | `["-c"]` | used on every relaunch |
 | `preferConversationId` | `true` | use `--conversation <id>` when one was observed |
 | `forwardUsageToAgy` | `true` | `/usage` also asks agy live |
 | `handoffEnabled` | `false` | opt-in `handoff.md` on switches |
+| `injectContinuePrompt` | `false` | type a "please continue" into agy after a switch |
 | `limitCooldownMs` | `60000` | min gap between automatic reactions |
-| `switchLoopMax` / `switchLoopWindowMs` | `2` / `600000` | loop guard |
+| `switchLoopMax` / `switchLoopWindowMs` | `2` / `600000` | storm guard |
 | `rememberDirAccount` | `true` | per-directory active account |
-| `paletteKey` | `"ctrl+g"` | informational |
 
 ## Limitations (read these)
 
-1. **A switch is a relaunch.** `agy` holds its token in memory, so there is no true mid-process credential swap. geminiswitcher quits `agy`, swaps the keyring token, and relaunches with `agy -c`. In-flight generations are interrupted; scrollback above the panel is preserved.
-2. **One machine-wide keyring slot.** The `gemini`/`antigravity` slot agy reads is shared by every terminal on the machine. Don't run two geminiswitcher sessions on different accounts simultaneously — the second activation wins.
-3. **Heuristic limit detection.** It keys off agy's error text (`RESOURCE_EXHAUSTED`, 429-with-context, quota language). If agy rewords its errors, detection may miss; if your own pasted code contains those strings, the echo-guard usually filters it. When in doubt, `/switch` manually.
-4. **Quota is observed, not authoritative.** Figures come from agy's output text, not a Google API. Treat them as hints.
-5. **Login needs a browser.** `/add` shells out to `agy auth login` in your real terminal — it can't complete headless.
-6. **Alternate-screen TUIs.** The pinned status bar assumes agy scrolls the main screen (like Claude Code). If agy ever switches to the alternate screen, the bar degrades to normal scrolling output.
-7. **`Ctrl+G` is the escape hatch.** `/` opens the palette only when the input line looks empty; if geminiswitcher ever misjudges, `ctrl+g` works anywhere and `esc` always backs out.
+1. **A switch is a relaunch.** agy holds its token in memory, so there is no true mid-process credential swap. geminiswitcher quits agy, swaps the keyring token and relaunches it with `agy -c`. In-flight generations are interrupted.
+2. **One machine-wide keyring slot.** The `gemini`/`antigravity` slot is shared by every terminal on the machine. Don't run two geminiswitcher sessions on different accounts at once.
+3. **Heuristic limit detection.** It keys off agy's error text. If agy rewords its errors, detection may miss them. When in doubt, use `/switch`.
+4. **Quota is observed, not authoritative.** Figures come from agy's output text, not a Google API.
+5. **Login needs a browser.** `/add` hands your real terminal to agy's own login. Its output stays in your scrollback.
+6. **Resizing while a dialog is open.** Terminals reflow text differently, so a resize mid-dialog can leave a stray line until agy redraws.
+7. **`ctrl+g` is the escape hatch.** `/` opens the palette only when agy's prompt looks empty. If geminiswitcher misjudges, `ctrl+g` works anywhere and `esc` always backs out.
 
 ## Development
 
@@ -178,11 +184,11 @@ Run `/autoswitch-off`. Nothing automatic happens after that, and `handoff.md` is
 git clone https://github.com/yoshik08/agy-switcher
 cd agy-switcher
 npm install
-npm test        # unit tests plus PTY end-to-end tests (keyring mocked)
+npm test        # unit tests + PTY end-to-end tests (keyring faked, agy mocked)
 npm run build
 ```
 
-Tests mock `keytar` (no libsecret needed) and drive the real compiled binary inside a PTY with a mock `agy`.
+The end-to-end tests drive the real compiled binary in a PTY with a mock `agy` and a file-backed fake keyring, and render its output in a headless xterm to assert on what a user would actually see.
 
 ## License
 

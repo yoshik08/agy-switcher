@@ -1,6 +1,6 @@
 import { Settings } from "./types";
 export declare const APP_NAME = "geminiswitcher";
-export declare const VERSION = "2.0.0";
+export declare const VERSION = "2.1.0";
 /** OS keyring slot that agy itself reads. Single-slot per machine. */
 export declare const ACTIVE_SERVICE = "gemini";
 export declare const ACTIVE_ACCOUNT = "antigravity";

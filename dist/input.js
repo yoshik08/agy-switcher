@@ -7,9 +7,9 @@ exports.tokenizeKeys = tokenizeKeys;
  *   agy      — keystrokes go to the agy PTY. We track a best-effort line
  *              buffer; a "/" typed on an empty line (or Ctrl+G anywhere)
  *              opens the command palette instead of reaching agy.
- *   palette  — keystrokes go to the palette's line editor.
- *   blocking — a flow (switch/add) owns the screen; most keys are swallowed,
- *              Ctrl+C cancels where the flow allows it.
+ *   overlay  — keystrokes go to whatever overlay is open (palette, picker,
+ *              dialog…). Pasted newlines arrive as spaces.
+ *   blocking — a flow (switch/add) owns the screen; keys are swallowed.
  *
  * If line tracking ever desyncs (fancy editing in agy), the worst case is a
  * missed "/" — the user still has Ctrl+G. Nothing is ever misrouted silently.
@@ -71,37 +71,42 @@ class InputRouter {
         return this.mode;
     }
     setMode(m) {
+        if (m === this.mode)
+            return;
         this.mode = m;
-        if (m === "agy") {
-            this.inPaste = false;
-            this.line = "";
-            this.lineTrusted = true;
-        }
+        this.inPaste = false;
     }
-    attach() {
-        process.stdin.on("data", this.onData);
+    /** A fresh agy process starts with an empty prompt. */
+    resetLine() {
+        this.line = "";
+        this.lineTrusted = true;
+        this.inPaste = false;
     }
-    detach() {
-        process.stdin.off("data", this.onData);
-    }
-    onData = (data) => {
-        const text = this.decoder.write(data);
+    /** Raw bytes from the terminal. */
+    feed = (data) => {
+        const text = typeof data === "string" ? data : this.decoder.write(data);
         for (const key of tokenizeKeys(text))
             this.handleKey(key);
     };
+    /** True when the tracked agy input line is known to be empty. */
+    get lineEmpty() {
+        return this.lineTrusted && this.line === "";
+    }
     /** Route a single key (a character or a whole escape sequence). Public for testing. */
     handleKey(ch) {
         this.route(ch);
     }
     route(ch) {
-        if (this.mode === "palette") {
-            this.events.onPaletteKey(ch);
+        if (this.mode === "overlay") {
+            if (PASTE_MARKERS.has(ch)) {
+                this.inPaste = ch === "\x1b[200~";
+                return;
+            }
+            this.events.onOverlayKey(this.inPaste && (ch === "\r" || ch === "\n") ? " " : ch);
             return;
         }
         if (this.mode === "blocking") {
-            if (!this.events.onBlockingKey(ch)) {
-                // default: swallow quietly (flow owns the screen)
-            }
+            this.events.onBlockingKey?.(ch);
             return;
         }
         this.routeAgy(ch);

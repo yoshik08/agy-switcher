@@ -2,18 +2,15 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { InputRouter } = require("../dist/input.js");
-const { Palette } = require("../dist/palette.js");
+const { Palette } = require("../dist/widgets.js");
 
 function makeRouter() {
   const events = { agy: [], paletteOpened: [], paletteKeys: [], blocking: [] };
   const r = new InputRouter({
     onAgyKey: (ch) => events.agy.push(ch),
     onPaletteOpen: (pre) => events.paletteOpened.push(pre),
-    onPaletteKey: (ch) => events.paletteKeys.push(ch),
-    onBlockingKey: (ch) => {
-      events.blocking.push(ch);
-      return true;
-    },
+    onOverlayKey: (ch) => events.paletteKeys.push(ch),
+    onBlockingKey: (ch) => events.blocking.push(ch),
   });
   return { r, events };
 }
@@ -46,9 +43,9 @@ test("router: ctrl+g opens palette anytime", () => {
   assert.deepEqual(events.paletteOpened, ["/"]);
 });
 
-test("router: palette mode routes to palette", () => {
+test("router: overlay mode routes to the overlay", () => {
   const { r, events } = makeRouter();
-  r.setMode("palette");
+  r.setMode("overlay");
   r.handleKey("x");
   assert.deepEqual(events.paletteKeys, ["x"]);
   assert.deepEqual(events.agy, []);
@@ -68,67 +65,6 @@ test("router: enter resets line tracking", () => {
   r.handleKey("\r");
   r.handleKey("/");
   assert.deepEqual(events.paletteOpened, ["/"]);
-});
-
-const CMDS = [
-  { name: "switch", usage: "/switch <name>", description: "switch account", completeArg: (p) => ["personal", "work"].filter((n) => n.startsWith(p)) },
-  { name: "accounts", usage: "/accounts", description: "list accounts" },
-  { name: "usage", usage: "/usage", description: "quota" },
-];
-
-function makePalette() {
-  const out = [];
-  const fakeTerm = { write: (s) => out.push(s) };
-  return { p: new Palette(fakeTerm, CMDS), out };
-}
-
-test("palette: filters as you type", () => {
-  const { p } = makePalette();
-  p.open("/");
-  assert.equal(p.handleKey("s"), "open");
-  assert.equal(p.handleKey("w"), "open");
-  const res = p.handleKey("\r");
-  assert.equal(res, "done");
-  assert.deepEqual(p.result, { cmd: "switch", args: [] });
-});
-
-test("palette: tab completes command name", () => {
-  const { p } = makePalette();
-  p.open("/");
-  p.handleKey("s");
-  p.handleKey("w");
-  p.handleKey("\t");
-  const res = p.handleKey("\r");
-  assert.equal(res, "done");
-  assert.deepEqual(p.result, { cmd: "switch", args: [] });
-});
-
-test("palette: tab completes account arg", () => {
-  const { p } = makePalette();
-  p.open("/");
-  for (const ch of "switch ") p.handleKey(ch);
-  p.handleKey("p");
-  p.handleKey("\t");
-  const res = p.handleKey("\r");
-  assert.equal(res, "done");
-  assert.deepEqual(p.result, { cmd: "switch", args: ["personal"] });
-});
-
-test("palette: esc cancels", () => {
-  const { p } = makePalette();
-  p.open("/");
-  p.handleKey("x");
-  assert.equal(p.handleKey("\x1b"), "cancelled");
-  assert.equal(p.result, null);
-  assert.equal(p.isOpen, false);
-});
-
-test("palette: unknown command still submits", () => {
-  const { p } = makePalette();
-  p.open("/");
-  for (const ch of "frobnicate") p.handleKey(ch);
-  assert.equal(p.handleKey("\r"), "done");
-  assert.deepEqual(p.result, { cmd: "frobnicate", args: [] });
 });
 
 /* ---- regression tests ---- */
@@ -161,27 +97,107 @@ test("router: submitted line is reported", () => {
   const r = new InputRouter({
     onAgyKey: () => {},
     onPaletteOpen: () => {},
-    onPaletteKey: () => {},
-    onBlockingKey: () => true,
+    onOverlayKey: () => {},
     onLineSubmit: (l) => submitted.push(l),
   });
   for (const ch of "hello 429\r") r.handleKey(ch);
   assert.deepEqual(submitted, ["hello 429"]);
 });
 
+
+const CMDS = [
+  { name: "switch", usage: "/switch [name]", description: "switch account", completeArg: (p) => ["personal", "work"].filter((n) => n.startsWith(p)).map((value) => ({ value })) },
+  { name: "accounts", usage: "/accounts", description: "list accounts", aliases: ["list"] },
+  { name: "usage", usage: "/usage", description: "quota" },
+  { name: "autoswitch-on", usage: "/autoswitch-on", description: "hidden alias", hidden: true },
+];
+
+function run(p, keys) {
+  let last = { done: false };
+  for (const k of keys) {
+    last = p.key(k);
+    if (last.done) return last;
+  }
+  return last;
+}
+
+test("palette: filters as you type", () => {
+  const p = new Palette(CMDS);
+  assert.deepEqual(run(p, ["s", "w", "\r"]), { done: true, value: { cmd: "switch", args: [] } });
+});
+
+test("palette: tab completes command name, then account arg", () => {
+  const p = new Palette(CMDS);
+  run(p, ["s", "w", "\t"]);
+  assert.equal(p.text, "/switch ");
+  run(p, ["p", "\t"]);
+  assert.equal(p.text, "/switch personal");
+  assert.deepEqual(run(p, ["\r"]), { done: true, value: { cmd: "switch", args: ["personal"] } });
+});
+
+test("palette: enter in arg mode picks the highlighted account", () => {
+  const p = new Palette(CMDS);
+  run(p, [..."switch ", "\x1b[B"]);
+  assert.deepEqual(run(p, ["\r"]), { done: true, value: { cmd: "switch", args: ["work"] } });
+});
+
+test("palette: esc and ctrl+c cancel", () => {
+  assert.deepEqual(run(new Palette(CMDS), ["x", "\x1b"]), { done: true, value: null });
+  assert.deepEqual(run(new Palette(CMDS), ["\x03"]), { done: true, value: null });
+});
+
+test("palette: backspacing past the slash closes it", () => {
+  const p = new Palette(CMDS);
+  assert.deepEqual(run(p, ["a", "\x7f"]), { done: false });
+  assert.deepEqual(run(p, ["\x7f"]), { done: true, value: null });
+});
+
+test("palette: unknown command still submits", () => {
+  assert.deepEqual(run(new Palette(CMDS), [..."frobnicate", "\r"]), { done: true, value: { cmd: "frobnicate", args: [] } });
+});
+
 test("palette: arrow keys move the selection instead of cancelling", () => {
-  const { p } = makePalette();
-  p.open("/");
-  assert.equal(p.handleKey("\x1b[B"), "open");
-  assert.equal(p.isOpen, true);
-  assert.equal(p.handleKey("\r"), "done");
-  assert.deepEqual(p.result, { cmd: "accounts", args: [] });
+  const p = new Palette(CMDS);
+  assert.deepEqual(run(p, ["\x1b[B"]), { done: false });
+  assert.deepEqual(run(p, ["\r"]), { done: true, value: { cmd: "accounts", args: [] } });
 });
 
 test("palette: fuzzy command keeps its arguments", () => {
-  const { p } = makePalette();
-  p.open("/");
-  for (const ch of "sw work") p.handleKey(ch);
-  assert.equal(p.handleKey("\r"), "done");
-  assert.deepEqual(p.result, { cmd: "switch", args: ["work"] });
+  assert.deepEqual(run(new Palette(CMDS), [..."sw work", "\r"]), { done: true, value: { cmd: "switch", args: ["work"] } });
+});
+
+test("palette: aliases resolve, hidden commands appear only when typed", () => {
+  assert.deepEqual(run(new Palette(CMDS), [..."list", "\r"]), { done: true, value: { cmd: "accounts", args: [] } });
+  assert.ok(!new Palette(CMDS).matches().some((c) => c.name === "autoswitch-on"));
+  const p = new Palette(CMDS);
+  run(p, [..."autoswitch-o"]);
+  assert.ok(p.matches().some((c) => c.name === "autoswitch-on"));
+});
+
+test("palette: renders a box exactly as wide as asked", () => {
+  const { width } = require("../dist/style.js");
+  const lines = new Palette(CMDS).render(60, 12, 0);
+  assert.ok(lines.length >= 4 && lines.length <= 12);
+  for (const l of lines) assert.equal(width(l), 60);
+});
+
+test("router: overlay mode turns pasted newlines into spaces", () => {
+  const { r, events } = makeRouter();
+  r.setMode("overlay");
+  for (const k of tokenizeKeys("\x1b[200~a\rb\x1b[201~\r")) r.handleKey(k);
+  assert.deepEqual(events.paletteKeys, ["a", " ", "b", "\r"]);
+});
+
+test("router: ctrl+g mid-line keeps the line (slash after it still goes to agy)", () => {
+  const { r, events } = makeRouter();
+  for (const ch of "abc") r.handleKey(ch);
+  r.handleKey("\x07");
+  r.setMode("overlay");
+  r.setMode("agy");
+  r.handleKey("/");
+  assert.deepEqual(events.paletteOpened, ["/"]); // only the ctrl+g
+  assert.ok(events.agy.includes("/"));
+  assert.equal(r.lineEmpty, false);
+  r.resetLine();
+  assert.equal(r.lineEmpty, true);
 });

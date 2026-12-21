@@ -44,13 +44,13 @@ exports.registerAccount = registerAccount;
 exports.pickNextAccount = pickNextAccount;
 exports.dirAccount = dirAccount;
 exports.ensureActiveSlot = ensureActiveSlot;
+exports.extractEmail = extractEmail;
 /* Account management: metadata in state.json, tokens in the OS keyring vault,
  * plus per-directory account memory.
  */
 const crypto = __importStar(require("crypto"));
 const store_1 = require("./store");
 const keyring_1 = require("./keyring");
-const ui_1 = require("./ui");
 function slugify(name) {
     const s = name
         .toLowerCase()
@@ -102,6 +102,10 @@ async function removeAccount(state, account) {
     }
     await (0, keyring_1.deleteVaultToken)(account.id);
     state.accounts = state.accounts.filter((a) => a.id !== account.id);
+    for (const [dir, pref] of Object.entries(state.dirPrefs)) {
+        if (pref.accountId === account.id)
+            delete state.dirPrefs[dir];
+    }
     (0, store_1.saveState)(state);
 }
 async function registerAccount(state, name, token) {
@@ -146,17 +150,16 @@ function dirAccount(state, dir) {
 async function ensureActiveSlot(state) {
     const acct = activeAccount(state);
     if (!acct)
-        return;
+        return "none";
     const vault = await (0, keyring_1.getVaultToken)(acct.id);
-    if (!vault) {
-        (0, ui_1.err)(`Stored credential for "${acct.name}" is missing from the keyring vault.`);
-        return;
-    }
+    if (!vault)
+        return "missing";
     const slot = await (0, keyring_1.getActiveToken)();
     if (slot !== vault) {
         await (0, keyring_1.setActiveToken)(vault);
-        (0, ui_1.ok)(`Keyring slot refreshed for "${acct.name}".`);
+        return "refreshed";
     }
+    return "ok";
 }
 function extractEmail(token) {
     const t = token.trim();

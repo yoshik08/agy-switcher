@@ -3,116 +3,248 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.runCommand = runCommand;
 exports.commandRegistry = commandRegistry;
 const accounts_1 = require("./accounts");
+const style_1 = require("./style");
 const ui_1 = require("./ui");
-function accountsTable(state) {
-    const activeId = state.activeAccountId;
-    const rows = state.accounts.map((a) => [
-        (a.id === activeId ? (0, ui_1.green)("● ") : "  ") + a.name,
-        a.email ?? (0, ui_1.dim)("unknown"),
-        a.plan ?? (0, ui_1.dim)("unknown"),
-        a.lastQuota ? `${a.lastQuota.text} ${(0, ui_1.dim)(`(${(0, ui_1.relTime)(a.lastQuota.at)})`)}` : (0, ui_1.dim)("not seen yet"),
-        (0, ui_1.relTime)(a.lastUsed),
-    ]);
-    if (rows.length === 0) {
-        (0, ui_1.warn)(`No accounts yet. Run ${(0, ui_1.cyan)("/add")} to connect your first Google account.`);
-        return;
+/* ---------------------------------------------------------------- helpers */
+function accountChoices(state, partial) {
+    // The active account goes last: it's never where you want to go.
+    const ordered = [...state.accounts].sort((a, b) => Number(a.id === state.activeAccountId) - Number(b.id === state.activeAccountId));
+    return ordered
+        .filter((a) => {
+        const q = partial.toLowerCase();
+        return !q || a.name.toLowerCase().startsWith(q) || (a.email ?? "").toLowerCase().startsWith(q);
+    })
+        .map((a) => ({
+        value: a.name,
+        label: (a.id === state.activeAccountId ? "● " : "  ") + a.name,
+        detail: [a.email, (0, ui_1.shortPlan)(a.plan) && `AI ${(0, ui_1.shortPlan)(a.plan)}`, a.id === state.activeAccountId ? "active" : null]
+            .filter(Boolean)
+            .join(" · "),
+    }));
+}
+function accountItems(state, opts = {}) {
+    return state.accounts.map((a) => {
+        const active = a.id === state.activeAccountId;
+        return {
+            label: (active ? "● " : "  ") + a.name,
+            detail: [a.email ?? "email unknown", a.plan ?? null, a.lastUsed ? `used ${(0, style_1.relTime)(a.lastUsed)}` : "never used"].filter(Boolean).join(" · "),
+            value: a,
+            disabled: active && !!opts.disableActive,
+            note: opts.disableActive,
+        };
+    });
+}
+/** Resolve an account from a typed query, falling back to a picker. */
+async function chooseAccount(env, title, query, opts) {
+    const { state } = env;
+    if (query) {
+        const matches = (0, accounts_1.findAccounts)(state, query);
+        if (matches.length === 1)
+            return matches[0];
+        if (matches.length === 0)
+            env.ui.toast(`no account matches "${query}" — pick one instead`, "warn");
+        else {
+            const items = accountItems({ ...state, accounts: matches }, opts);
+            return env.ui.pick({ title, message: [(0, style_1.muted)(`"${query}" matches ${matches.length} accounts:`)], items });
+        }
     }
-    (0, ui_1.table)(["account", "email", "plan", "quota", "last used"], rows);
+    const items = accountItems(state, opts);
+    const firstFree = Math.max(0, items.findIndex((i) => !i.disabled));
+    return env.ui.pick({ title, items, initial: firstFree, footer: `↑↓ choose · ⏎ ${opts.verb} · esc cancel` });
 }
-async function cmdAdd(env) {
-    await env.addAccount();
-}
-async function cmdAccounts(env) {
-    accountsTable(env.state);
-}
-async function cmdUsage(env) {
-    (0, ui_1.info)((0, ui_1.bold)("Remaining usage (observed from agy's own output):"));
-    accountsTable(env.state);
-    if (env.state.settings.forwardUsageToAgy) {
-        (0, ui_1.info)((0, ui_1.dim)("Asking agy for the live current-account figure…"));
-        env.forwardToAgy("/usage\r");
-    }
-}
+/* ----------------------------------------------------------- commands */
 async function cmdSwitch(env, args) {
     const { state } = env;
-    const query = args.join(" ").trim();
-    if (!query) {
-        (0, ui_1.err)(`Usage: ${(0, ui_1.cyan)("/switch <name>")} — pick from:`);
-        accountsTable(state);
+    if (state.accounts.length < 2) {
+        env.ui.toast("only one account so far — /add another to hop between them", "warn", 6000);
         return;
     }
-    const matches = (0, accounts_1.findAccounts)(state, query);
-    if (matches.length === 0) {
-        (0, ui_1.err)(`No account matches "${query}".`);
-        accountsTable(state);
+    const target = await chooseAccount(env, (0, style_1.gradient)("✦ switch account"), args.join(" ").trim(), {
+        disableActive: "you are here",
+        verb: "switch",
+    });
+    if (!target)
         return;
-    }
-    if (matches.length > 1) {
-        (0, ui_1.err)(`"${query}" matches: ${matches.map((m) => m.name).join(", ")}. Be more specific (tab completes).`);
-        return;
-    }
-    const target = matches[0];
     if (target.id === state.activeAccountId) {
-        (0, ui_1.info)(`"${target.name}" is already active.`);
+        env.ui.toast(`already on ${target.name} — nowhere to go`, "info");
         return;
     }
     await env.switchTo(target, "manual /switch");
 }
-async function cmdAutoswitch(env, on) {
-    env.setAutoswitch(on);
-    if (on) {
-        (0, ui_1.ok)(`Autoswitch ${(0, ui_1.green)("on")} — hard limits will trigger a switch + resume.`);
-    }
-    else {
-        (0, ui_1.ok)(`Autoswitch ${(0, ui_1.yellow)("off")} — nothing automatic from here on. No switches, ` +
-            `and ${(0, ui_1.bold)("no handoff.md will ever be written")}. ${(0, ui_1.cyan)("/switch <name>")} to move manually.`);
+async function cmdAccounts(env) {
+    await env.ui.card((0, style_1.gradient)("✦ accounts"), (0, ui_1.accountsCard)(env.state, env.ui.width));
+}
+async function cmdUsage(env) {
+    await env.ui.card((0, style_1.gradient)("✦ usage") + (0, style_1.muted)(" · as last seen in agy's output"), (0, ui_1.accountsCard)(env.state, env.ui.width));
+    if (env.state.settings.forwardUsageToAgy) {
+        if (env.forwardToAgy("/usage\r"))
+            env.ui.toast("asked agy for live numbers ↓", "info");
+        else
+            env.ui.toast("agy's prompt isn't empty — not sending /usage", "warn");
     }
 }
-async function cmdHandoff(env) {
-    const acct = (0, accounts_1.activeAccount)(env.state);
-    if (!acct) {
-        (0, ui_1.err)("No active account — nothing to snapshot.");
+async function cmdAutoswitch(env, arg) {
+    const a = (arg ?? "").toLowerCase();
+    const on = a === "on" || a === "true" ? true : a === "off" || a === "false" ? false : !env.state.settings.autoswitch;
+    env.setAutoswitch(on);
+    if (on)
+        env.ui.toast("autoswitch on — limits will hop accounts and resume", "ok", 5000);
+    else
+        env.ui.toast("autoswitch off — nothing automatic, no handoff.md, you're driving", "warn", 6000);
+}
+async function cmdRemove(env, args) {
+    const { state } = env;
+    if (state.accounts.length === 0) {
+        env.ui.toast("no accounts to remove", "info");
         return;
     }
-    env.writeHandoff("manual /handoff");
+    const target = await chooseAccount(env, (0, style_1.warnc)("▲ remove account"), args.join(" ").trim(), {
+        disableActive: "active — /switch away first",
+        verb: "remove",
+    });
+    if (!target)
+        return;
+    if (target.id === state.activeAccountId) {
+        env.ui.toast(`${target.name} is active — /switch away from it first`, "warn", 5000);
+        return;
+    }
+    const yes = await env.ui.confirm((0, style_1.warnc)("▲ remove account"), [
+        `Remove ${(0, style_1.bold)(target.name)}${target.email ? (0, style_1.muted)(` <${target.email}>`) : ""}?`,
+        (0, style_1.muted)("Its token is deleted from the OS keyring vault. You can /add it again later."),
+    ], `Yes, remove ${target.name}`, "No, keep it");
+    if (!yes) {
+        env.ui.toast(`kept ${target.name}`, "info");
+        return;
+    }
+    await env.removeAccount(target);
+    env.ui.toast(`removed ${target.name} — one less hat on the rack`, "ok", 5000);
 }
-async function cmdHelp() {
-    process.stdout.write(ui_1.HELP_TEXT + "\n");
+async function cmdRename(env, args) {
+    const { state } = env;
+    if (state.accounts.length === 0) {
+        env.ui.toast("no accounts to rename", "info");
+        return;
+    }
+    const target = await chooseAccount(env, (0, style_1.gradient)("✦ rename account"), args.join(" ").trim(), { verb: "rename" });
+    if (!target)
+        return;
+    const name = await env.ui.prompt({
+        title: (0, style_1.gradient)("✦ rename account"),
+        message: [`New name for ${(0, style_1.bold)(target.name)}${target.email ? (0, style_1.muted)(` <${target.email}>`) : ""}`],
+        initial: target.name,
+        validate: (v) => state.accounts.some((a) => a.id !== target.id && a.name.toLowerCase() === v.toLowerCase())
+            ? `"${v}" is taken`
+            : /\s/.test(v)
+                ? "no spaces — they make /switch <name> awkward"
+                : null,
+    });
+    if (!name || name === target.name)
+        return;
+    const old = target.name;
+    target.name = name;
+    env.save();
+    env.ui.toast(`${old} is now ${name}`, "ok");
+}
+async function cmdConfig(env) {
+    const s = env.state.settings;
+    const t = (label, detail, key) => ({
+        label,
+        detail,
+        get: () => s[key],
+        set: (v) => {
+            s[key] = v;
+            env.save();
+        },
+    });
+    await env.ui.toggles((0, style_1.gradient)("✦ config") + (0, style_1.muted)(" · saved as you go"), [
+        {
+            label: "autoswitch",
+            detail: "hop accounts on hard limits",
+            get: () => s.autoswitch,
+            set: (v) => env.setAutoswitch(v),
+        },
+        t("handoff.md on switch", "write a snapshot file when switching", "handoffEnabled"),
+        t("nudge after switch", "type a 'please continue' into agy after resuming", "injectContinuePrompt"),
+        t("remember per folder", "each directory keeps its own account", "rememberDirAccount"),
+        t("resume by id", "use --conversation <id> when one was seen", "preferConversationId"),
+        t("/usage asks agy", "also send /usage to agy for live numbers", "forwardUsageToAgy"),
+    ]);
+}
+async function cmdHandoff(env) {
+    if (!(0, accounts_1.activeAccount)(env.state)) {
+        env.ui.toast("no active account — nothing to snapshot", "warn");
+        return;
+    }
+    const file = env.writeHandoff("manual /handoff");
+    if (file)
+        env.ui.toast(`wrote handoff.md (opt-in snapshot)`, "ok", 5000);
+}
+async function cmdStatus(env) {
+    await env.ui.card((0, style_1.gradient)("✦ status"), env.sessionLines());
+}
+async function cmdHelp(env) {
+    await env.ui.card((0, style_1.gradient)("✦ help"), (0, ui_1.helpLines)(commandRegistry(env)));
 }
 async function runCommand(name, args, env) {
     switch (name) {
-        case "add":
-            return cmdAdd(env);
+        case "switch":
+            return cmdSwitch(env, args);
         case "accounts":
         case "list":
             return cmdAccounts(env);
         case "usage":
             return cmdUsage(env);
-        case "switch":
-            return cmdSwitch(env, args);
+        case "add":
+            return env.addAccount();
+        case "remove":
+        case "rm":
+            return cmdRemove(env, args);
+        case "rename":
+            return cmdRename(env, args);
+        case "autoswitch":
+            return cmdAutoswitch(env, args[0]);
         case "autoswitch-on":
-            return cmdAutoswitch(env, true);
+            return cmdAutoswitch(env, "on");
         case "autoswitch-off":
-            return cmdAutoswitch(env, false);
+            return cmdAutoswitch(env, "off");
+        case "config":
+        case "settings":
+            return cmdConfig(env);
         case "handoff":
             return cmdHandoff(env);
+        case "status":
+            return cmdStatus(env);
         case "help":
-            return cmdHelp();
+        case "?":
+            return cmdHelp(env);
+        case "quit":
+        case "exit":
+            return env.quit();
         default:
-            (0, ui_1.warn)(`Unknown command "/${name}". Press ${(0, ui_1.cyan)("/")} to see all commands.`);
+            env.ui.toast(`no /${name} here — / shows what exists`, "warn", 5000);
     }
 }
 /** Registry driving the palette (order = display order). */
 function commandRegistry(env) {
-    const names = (partial) => env.accountNames(partial.toLowerCase());
+    const names = (partial) => accountChoices(env.state, partial);
+    const onOff = (partial) => [
+        { value: "on", detail: "hop accounts on hard limits" },
+        { value: "off", detail: "nothing automatic" },
+    ].filter((c) => c.value.startsWith(partial));
     return [
-        { name: "switch", usage: "/switch <name>", description: "switch account now", completeArg: names },
-        { name: "accounts", usage: "/accounts", description: "list all accounts" },
-        { name: "usage", usage: "/usage", description: "remaining quota, all accounts" },
-        { name: "add", usage: "/add", description: "add a google account" },
-        { name: "autoswitch-on", usage: "/autoswitch-on", description: "auto-switch on limits" },
-        { name: "autoswitch-off", usage: "/autoswitch-off", description: "never switch automatically" },
-        { name: "handoff", usage: "/handoff", description: "write handoff.md snapshot" },
-        { name: "help", usage: "/help", description: "all commands" },
+        { name: "switch", usage: "/switch [name]", description: "hop to another account", completeArg: names },
+        { name: "accounts", usage: "/accounts", description: "who's who, quota at a glance", aliases: ["list"] },
+        { name: "usage", usage: "/usage", description: "quota for every account (+ live from agy)" },
+        { name: "add", usage: "/add", description: "connect another google account" },
+        { name: "autoswitch", usage: "/autoswitch [on|off]", description: "toggle hopping on limits", completeArg: onOff },
+        { name: "config", usage: "/config", description: "toggle settings, no json required", aliases: ["settings"] },
+        { name: "status", usage: "/status", description: "this session at a glance" },
+        { name: "rename", usage: "/rename [name]", description: "give an account a better name", completeArg: names },
+        { name: "remove", usage: "/remove [name]", description: "forget an account (and its token)", aliases: ["rm"], completeArg: names },
+        { name: "handoff", usage: "/handoff", description: "write a handoff.md snapshot" },
+        { name: "help", usage: "/help", description: "commands, keys, how it works", aliases: ["?"] },
+        { name: "quit", usage: "/quit", description: "leave geminiswitcher (and agy)", aliases: ["exit"] },
+        { name: "autoswitch-on", usage: "/autoswitch-on", description: "same as /autoswitch on", hidden: true },
+        { name: "autoswitch-off", usage: "/autoswitch-off", description: "same as /autoswitch off", hidden: true },
     ];
 }

@@ -4,7 +4,7 @@ import * as path from "path";
 import { Settings } from "./types";
 
 export const APP_NAME = "geminiswitcher";
-export const VERSION = "2.0.0";
+export const VERSION = "2.1.0";
 
 /** OS keyring slot that agy itself reads. Single-slot per machine. */
 export const ACTIVE_SERVICE = "gemini";

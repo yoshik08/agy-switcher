@@ -42,7 +42,7 @@ exports.withDefaults = withDefaults;
 const os = __importStar(require("os"));
 const path = __importStar(require("path"));
 exports.APP_NAME = "geminiswitcher";
-exports.VERSION = "2.0.0";
+exports.VERSION = "2.1.0";
 /** OS keyring slot that agy itself reads. Single-slot per machine. */
 exports.ACTIVE_SERVICE = "gemini";
 exports.ACTIVE_ACCOUNT = "antigravity";

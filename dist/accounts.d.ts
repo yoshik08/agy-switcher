@@ -15,4 +15,5 @@ export declare function pickNextAccount(state: State): Account | null;
 /** Account remembered for a directory, if it still exists. */
 export declare function dirAccount(state: State, dir: string): Account | null;
 /** Ensure the active slot holds the active account's token (repairs drift). */
-export declare function ensureActiveSlot(state: State): Promise<void>;
+export declare function ensureActiveSlot(state: State): Promise<"ok" | "refreshed" | "missing" | "none">;
+export declare function extractEmail(token: string): string | null;
